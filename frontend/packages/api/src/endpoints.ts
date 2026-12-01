@@ -79,6 +79,7 @@ export type ArchiveResponse = Schema['ArchiveResponse']
 // ---- 站点配置 / 主题 / 独立页面 ----
 
 export type SiteSettingItem = Schema['SiteSettingItem']
+export type SiteSettingField = Schema['SiteSettingField']
 export type SiteSettingsResponse = Schema['SiteSettingsResponse']
 export type UpdateSiteSettingsRequest = Schema['UpdateSiteSettingsRequest']
 export type SiteResponse = Schema['SiteResponse']

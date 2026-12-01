@@ -7,6 +7,7 @@ import cc.naihao.simplenotes.security.SecurityUtils;
 import cc.naihao.simplenotes.web.dto.AuthorResponse;
 import cc.naihao.simplenotes.web.dto.NavItemResponse;
 import cc.naihao.simplenotes.web.dto.SiteResponse;
+import cc.naihao.simplenotes.web.dto.SiteSettingField;
 import cc.naihao.simplenotes.web.dto.SiteSettingItem;
 import cc.naihao.simplenotes.web.dto.SiteSettingsResponse;
 import cc.naihao.simplenotes.web.dto.SocialLinkResponse;
@@ -70,6 +71,17 @@ public class SiteSettingService {
                         definition.defaultValue(),
                         definition.publicReadable(),
                         definition.allowedValues(),
+                        definition.fields().stream()
+                                .map(field -> new SiteSettingField(
+                                        field.key(),
+                                        field.label(),
+                                        field.type().name(),
+                                        field.required(),
+                                        field.defaultValue(),
+                                        field.maxLength(),
+                                        field.allowedValues()))
+                                .toList(),
+                        definition.maxItems(),
                         values.get(definition.key())))
                 .toList();
         return new SiteSettingsResponse(currentVersion(), items);
@@ -201,7 +213,7 @@ public class SiteSettingService {
                 case STRING -> raw;
                 case NUMBER -> Long.parseLong(raw);
                 case BOOLEAN -> Boolean.parseBoolean(raw);
-                case JSON -> objectMapper.readValue(raw, Object.class);
+                case JSON, LIST -> objectMapper.readValue(raw, Object.class);
             };
         } catch (RuntimeException e) {
             log.warn("配置项 {} 值无法解析，回落默认值：{}", definition.key(), e.getMessage());
@@ -210,7 +222,7 @@ public class SiteSettingService {
                     case STRING -> definition.defaultValue();
                     case NUMBER -> Long.parseLong(definition.defaultValue());
                     case BOOLEAN -> Boolean.parseBoolean(definition.defaultValue());
-                    case JSON -> objectMapper.readValue(definition.defaultValue(), Object.class);
+                    case JSON, LIST -> objectMapper.readValue(definition.defaultValue(), Object.class);
                 };
             } catch (RuntimeException fallbackError) {
                 return definition.defaultValue();
@@ -261,7 +273,7 @@ public class SiteSettingService {
         if (items == null || !items.isArray()) {
             return List.of();
         }
-        List<Map.Entry<Integer, NavItemResponse>> ordered = new ArrayList<>();
+        List<NavItemResponse> ordered = new ArrayList<>();
         for (JsonNode node : items) {
             if (!node.path("visible").asBoolean(true)) {
                 continue;
@@ -272,11 +284,9 @@ public class SiteSettingService {
                 log.warn("导航配置含未知 key：{}", key);
                 continue;
             }
-            ordered.add(Map.entry(node.path("order").asInt(0),
-                    new NavItemResponse(key, node.path("label").asText(key), to)));
+            ordered.add(new NavItemResponse(key, node.path("label").asText(key), to));
         }
-        ordered.sort(Map.Entry.comparingByKey());
-        return ordered.stream().map(Map.Entry::getValue).toList();
+        return ordered;
     }
 
     private JsonNode toJsonNode(Object value) {
@@ -325,12 +335,15 @@ public class SiteSettingService {
             }
             case BOOLEAN -> stored = Boolean.toString(
                     value instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(value)));
-            case JSON -> {
+            case JSON, LIST -> {
+                Object canonical = definition.type() == SettingType.LIST
+                        ? SiteSettingCatalog.validateList(definition, value)
+                        : value;
                 if ("theme.overrides".equals(definition.key())) {
                     SiteSettingCatalog.validateThemeOverrides(value);
                 }
                 try {
-                    stored = objectMapper.writeValueAsString(value);
+                    stored = objectMapper.writeValueAsString(canonical);
                 } catch (RuntimeException e) {
                     throw ApiException.badRequest("配置项 " + definition.key() + " 不是合法 JSON");
                 }
@@ -347,7 +360,7 @@ public class SiteSettingService {
         if (stored == null) {
             return true;
         }
-        if (definition.type() == SettingType.JSON) {
+        if (definition.type() == SettingType.JSON || definition.type() == SettingType.LIST) {
             JsonNode value = toJsonNode(parse(definition, stored));
             JsonNode defaultValue = toJsonNode(parse(definition, definition.defaultValue()));
             return value != null && value.equals(defaultValue);

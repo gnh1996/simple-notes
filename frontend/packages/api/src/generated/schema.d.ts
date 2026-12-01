@@ -1337,6 +1337,16 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        SiteSettingField: {
+            key?: string;
+            label?: string;
+            type?: string;
+            required?: boolean;
+            defaultValue?: string;
+            /** Format: int32 */
+            maxLength?: number;
+            allowedValues?: string[];
+        };
         SiteSettingItem: {
             key?: string;
             type?: string;
@@ -1345,6 +1355,9 @@ export interface components {
             defaultValue?: string;
             publicReadable?: boolean;
             allowedValues?: string[];
+            fields?: components["schemas"]["SiteSettingField"][];
+            /** Format: int32 */
+            maxItems?: number;
             value?: unknown;
         };
         SiteSettingsResponse: {

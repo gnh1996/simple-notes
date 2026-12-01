@@ -1,6 +1,8 @@
 package cc.naihao.simplenotes.site;
 
 import cc.naihao.simplenotes.common.ApiException;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,7 +17,10 @@ import java.util.regex.Pattern;
  */
 public final class SiteSettingCatalog {
 
-    /** 内置导航项标识 → 路径（主题拿到的 {@code to} 由服务端派生，避免配置里写死路径）。 */
+    /** 内置导航项标识（顺序即管理端下拉顺序）；路径由服务端派生，配置里不写死。 */
+    private static final List<String> NAV_KEYS = List.of(
+            "home", "archives", "tags", "search", "about");
+
     private static final Map<String, String> NAV_PATHS = Map.of(
             "home", "/",
             "archives", "/archives",
@@ -23,17 +28,30 @@ public final class SiteSettingCatalog {
             "search", "/search",
             "about", "/about");
 
+    /** 列表值形态版本：写入时统一改写为当前版本，未知版本拒绝。 */
+    public static final int SHAPE_VERSION = 1;
+
     private static final String DEFAULT_NAV = """
             {"v":1,"items":[
-              {"key":"home","label":"首页","visible":true,"order":10},
-              {"key":"archives","label":"归档","visible":true,"order":20},
-              {"key":"tags","label":"标签","visible":true,"order":30},
-              {"key":"search","label":"搜索","visible":true,"order":40},
-              {"key":"about","label":"关于","visible":true,"order":50}
+              {"key":"home","label":"首页","visible":true},
+              {"key":"archives","label":"归档","visible":true},
+              {"key":"tags","label":"标签","visible":true},
+              {"key":"search","label":"搜索","visible":true},
+              {"key":"about","label":"关于","visible":true}
             ]}""";
 
     private static final String DEFAULT_SOCIAL = """
             {"v":1,"items":[]}""";
+
+    private static final List<SettingField> SOCIAL_FIELDS = List.of(
+            SettingField.text("type", "类型", 30),
+            SettingField.text("label", "显示名", 50),
+            SettingField.url("url", "链接", 500));
+
+    private static final List<SettingField> NAV_FIELDS = List.of(
+            SettingField.select("key", "页面", NAV_KEYS),
+            SettingField.requiredText("label", "名称", 20),
+            SettingField.bool("visible", "显示", true));
 
     /**
      * 由系统内部维护、管理端不可直接编辑的键：写入只允许走各自的业务接口。
@@ -106,6 +124,115 @@ public final class SiteSettingCatalog {
         return NAV_PATHS.get(key);
     }
 
+    /**
+     * 校验并规范化列表型配置：接受 {@code {"v":1,"items":[…]}}，逐项按注册表字段声明校验。
+     *
+     * <p>输出固定为当前形态版本：缺省字段补默认值、未知字段拒绝、版本只允许缺省或当前版本。
+     * 校验失败抛 400，不允许“结构写错 -> 前台静默空”。
+     */
+    public static Map<String, Object> validateList(SettingDefinition definition, Object value) {
+        if (definition.type() != SettingType.LIST) {
+            throw new IllegalArgumentException("不是列表型配置：" + definition.key());
+        }
+        if (!(value instanceof Map<?, ?> root)) {
+            throw ApiException.badRequest(definition.key() + " 必须是 JSON 对象");
+        }
+        Object version = root.get("v");
+        if (version != null && !(version instanceof Number number && number.intValue() == SHAPE_VERSION)) {
+            throw ApiException.badRequest(definition.key() + " 不支持的形态版本：" + version);
+        }
+        if (!(root.get("items") instanceof List<?> items)) {
+            throw ApiException.badRequest(definition.key() + ".items 必须是数组");
+        }
+        if (items.size() > definition.maxItems()) {
+            throw ApiException.badRequest(definition.key() + " 最多 " + definition.maxItems() + " 项");
+        }
+        Set<String> fieldKeys = HashSet.newHashSet(definition.fields().size());
+        definition.fields().forEach(field -> fieldKeys.add(field.key()));
+        List<Map<String, Object>> normalized = new ArrayList<>();
+        Set<String> uniqueValues = new HashSet<>();
+        for (int index = 0; index < items.size(); index++) {
+            if (!(items.get(index) instanceof Map<?, ?> item)) {
+                throw ApiException.badRequest(definition.key() + " 第 " + (index + 1) + " 项必须是对象");
+            }
+            for (Object fieldKey : item.keySet()) {
+                if (!fieldKeys.contains(String.valueOf(fieldKey))) {
+                    throw ApiException.badRequest(definition.key() + " 第 " + (index + 1)
+                            + " 项含未登记字段：" + fieldKey);
+                }
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            for (SettingField field : definition.fields()) {
+                Object fieldValue = validateField(definition, field, item.get(field.key()), index);
+                row.put(field.key(), fieldValue);
+                if (field.unique() && fieldValue instanceof String text && !text.isEmpty()
+                        && !uniqueValues.add(text)) {
+                    throw ApiException.badRequest(definition.key() + "." + field.key() + " 重复：" + text);
+                }
+            }
+            normalized.add(row);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("v", SHAPE_VERSION);
+        result.put("items", normalized);
+        return result;
+    }
+
+    private static Object validateField(SettingDefinition definition, SettingField field, Object value,
+            int index) {
+        String path = definition.key() + "[" + (index + 1) + "]." + field.key();
+        if (value == null) {
+            if (field.required()) {
+                throw ApiException.badRequest(path + " 必填");
+            }
+            return switch (field.type()) {
+                case BOOLEAN -> Boolean.parseBoolean(field.defaultValue());
+                case TEXT, URL -> field.defaultValue();
+            };
+        }
+        return switch (field.type()) {
+            case BOOLEAN -> {
+                if (!(value instanceof Boolean bool)) {
+                    throw ApiException.badRequest(path + " 必须是布尔值");
+                }
+                yield bool;
+            }
+            case TEXT, URL -> {
+                if (!(value instanceof String text)) {
+                    throw ApiException.badRequest(path + " 必须是字符串");
+                }
+                String trimmed = text.trim();
+                if (field.required() && trimmed.isEmpty()) {
+                    throw ApiException.badRequest(path + " 必填");
+                }
+                if (trimmed.length() > field.maxLength()) {
+                    throw ApiException.badRequest(path + " 超出长度上限（" + field.maxLength() + "）");
+                }
+                if (!field.allowedValues().isEmpty() && !trimmed.isEmpty()
+                        && !field.allowedValues().contains(trimmed)) {
+                    throw ApiException.badRequest(path + " 取值不在允许范围：" + trimmed);
+                }
+                if (field.type() == SettingFieldType.URL && !trimmed.isEmpty()
+                        && !isHttpUrl(trimmed)) {
+                    throw ApiException.badRequest(path + " 必须是 http / https 地址");
+                }
+                yield trimmed;
+            }
+        };
+    }
+
+    private static boolean isHttpUrl(String value) {
+        String scheme;
+        if (value.startsWith("http://")) {
+            scheme = "http://";
+        } else if (value.startsWith("https://")) {
+            scheme = "https://";
+        } else {
+            return false;
+        }
+        return value.length() > scheme.length() && value.chars().noneMatch(Character::isWhitespace);
+    }
+
     private static Map<String, SettingDefinition> build() {
         Map<String, SettingDefinition> map = new LinkedHashMap<>();
 
@@ -133,11 +260,11 @@ public final class SiteSettingCatalog {
         map.put("author.bio", SettingDefinition.string(
                 "author.bio", "作者", "一句话简介", "", true));
 
-        map.put("social.links", SettingDefinition.json(
-                "social.links", "作者", "社交链接", DEFAULT_SOCIAL, true));
+        map.put("social.links", SettingDefinition.list(
+                "social.links", "作者", "社交链接", DEFAULT_SOCIAL, true, SOCIAL_FIELDS, 20));
 
-        map.put("nav.items", SettingDefinition.json(
-                "nav.items", "导航", "导航项", DEFAULT_NAV, true));
+        map.put("nav.items", SettingDefinition.list(
+                "nav.items", "导航", "导航项", DEFAULT_NAV, true, NAV_FIELDS, NAV_KEYS.size()));
 
         map.put("home.pageSize", SettingDefinition.number(
                 "home.pageSize", "首页", "每页文章数", 10, true, 1, 50));

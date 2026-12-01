@@ -5,8 +5,10 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { siteApi, themeApi } from '@/api'
+import SiteSettingListField from '@/components/SiteSettingListField.vue'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/feedback'
+import { type SettingFieldRow, normalizeListValue, serializeList, toSettingField } from '@/utils/site-setting'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -22,6 +24,8 @@ interface SettingRow {
   defaultValue: string
   publicReadable: boolean
   allowedValues: string[] | null
+  fields: SettingFieldRow[]
+  maxItems: number | null
   value: unknown
 }
 
@@ -34,6 +38,8 @@ function toRow(item: SiteSettingItem): SettingRow {
     defaultValue: item.defaultValue ?? '',
     publicReadable: item.publicReadable ?? false,
     allowedValues: item.allowedValues ?? null,
+    fields: (item.fields ?? []).map(toSettingField),
+    maxItems: item.maxItems ?? null,
     value: item.value,
   }
 }
@@ -59,8 +65,8 @@ const groups = computed(() => {
 // 分组说明只做展示辅助：分组名与归属仍以后端注册表为准，未知分组自动省略说明
 const GROUP_HINTS: Record<string, string> = {
   品牌: '站点名称、描述、公开地址与备案信息，用于页面标题、分享卡片与页脚。',
-  作者: '作者展示名、头像与简介，用于文章署名和关于页。',
-  导航: '顶部导航项、显隐与顺序，按 JSON 结构编辑。',
+  作者: '作者展示名、头像、简介与社交链接，用于文章署名、关于页与页脚。',
+  导航: '顶部导航项、显示与顺序；按列表顺序渲染。',
   首页: '首页文章列表的默认展示数量。',
   页脚: '页脚补充文案。',
   主题: '默认明暗与主题 Token 覆盖；当前主题请在主题管理中切换。',
@@ -108,6 +114,7 @@ function openThemes(): void {
 
 function normalize(item: SettingRow): unknown {
   if (item.value === null || item.value === undefined) return ''
+  if (item.type === 'LIST') return serializeList(normalizeListValue(item.fields, item.value))
   if (item.type === 'JSON') return JSON.stringify(item.value, null, 2)
   return item.value
 }
@@ -134,7 +141,7 @@ async function saveSettings(): Promise<void> {
   const values: Record<string, unknown> = {}
   for (const item of items.value) {
     let value = drafts[item.key]
-    if (item.type === 'JSON') {
+    if (item.type === 'JSON' || item.type === 'LIST') {
       try {
         value = JSON.parse(String(value ?? 'null'))
       } catch {
@@ -315,7 +322,7 @@ onMounted(async () => {
                   v-for="item in group.rows"
                   :key="item.key"
                   :label="item.label"
-                  :class="['!mb-0', item.type === 'JSON' ? 'md:col-span-2' : '']"
+                  :class="['!mb-0', item.type === 'JSON' || item.type === 'LIST' ? 'md:col-span-2' : '']"
                 >
                   <el-select
                     v-if="item.allowedValues?.length"
@@ -336,6 +343,12 @@ onMounted(async () => {
                     :min="1"
                     :max="50"
                   />
+                  <SiteSettingListField
+                    v-else-if="item.type === 'LIST' && item.fields.length"
+                    v-model="drafts[item.key]"
+                    :fields="item.fields"
+                    :max-items="item.maxItems"
+                  />
                   <el-input
                     v-else-if="item.type === 'JSON'"
                     v-model="drafts[item.key]"
@@ -351,6 +364,7 @@ onMounted(async () => {
                       class="rounded bg-[var(--el-fill-color-light)] px-1 py-0.5 text-[11px]"
                     >{{ item.key }}</code>
                     <span v-if="item.type === 'JSON'">JSON 结构，默认使用内置模板</span>
+                    <span v-else-if="item.type === 'LIST'">逐项编辑；字段与校验由服务端注册表定义</span>
                     <span v-else-if="item.defaultValue">默认：{{ item.defaultValue }}</span>
                     <span v-else>默认：空</span>
                   </div>

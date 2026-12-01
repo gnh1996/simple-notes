@@ -57,6 +57,27 @@ class SiteSettingCatalogTest {
     }
 
     @Test
+    @DisplayName("列表型配置在注册表声明字段与数量上限，其余类型不带形状")
+    void listSettingsDeclareFields() {
+        var social = SiteSettingCatalog.definitions().get("social.links");
+        var nav = SiteSettingCatalog.definitions().get("nav.items");
+
+        assertThat(social.type()).isEqualTo(SettingType.LIST);
+        assertThat(social.fields()).extracting(SettingField::key)
+                .containsExactly("type", "label", "url");
+        assertThat(social.maxItems()).isEqualTo(20);
+
+        assertThat(nav.type()).isEqualTo(SettingType.LIST);
+        assertThat(nav.fields()).extracting(SettingField::key)
+                .containsExactly("key", "label", "visible");
+        assertThat(nav.maxItems()).isEqualTo(5);
+
+        assertThat(SiteSettingCatalog.definitions().get("theme.overrides").type())
+                .isEqualTo(SettingType.JSON);
+        assertThat(SiteSettingCatalog.definitions().get("theme.overrides").fields()).isEmpty();
+    }
+
+    @Test
     @DisplayName("系统托管键：theme.id 只由主题管理写入，其余配置可编辑")
     void managedKeys() {
         assertThat(SiteSettingCatalog.isManaged("theme.id")).isTrue();

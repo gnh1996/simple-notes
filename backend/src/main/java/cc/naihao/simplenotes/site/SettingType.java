@@ -5,5 +5,8 @@ public enum SettingType {
     STRING,
     NUMBER,
     BOOLEAN,
-    JSON
+    /** 无形状约束的 JSON 值（如 {@code theme.overrides}） */
+    JSON,
+    /** 带注册表声明字段的列表值，存储为 {@code {"v":1,"items":[…]}} */
+    LIST
 }
