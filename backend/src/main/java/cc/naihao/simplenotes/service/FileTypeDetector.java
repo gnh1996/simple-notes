@@ -10,7 +10,7 @@ import org.springframework.web.multipart.MultipartFile;
 /**
  * 上传文件类型检测（docs/attachment-storage.md §8 / §10）。
  *
- * <p>不信任浏览器声明的 Content-Type：图片按魔数识别；SVG 直接拒绝；未知类型回落
+ * <p>不信任浏览器声明的 Content-Type：图片按魔数识别，SVG 以根元素识别；未知类型回落
  * application/octet-stream。所有非图片类型一律强制下载，只有图片允许 inline。
  */
 public final class FileTypeDetector {
@@ -23,6 +23,7 @@ public final class FileTypeDetector {
             Map.entry("image/gif", "gif"),
             Map.entry("image/webp", "webp"),
             Map.entry("image/avif", "avif"),
+            Map.entry("image/svg+xml", "svg"),
             Map.entry("application/pdf", "pdf"),
             Map.entry("application/zip", "zip"),
             Map.entry("text/plain", "txt"));
@@ -38,8 +39,11 @@ public final class FileTypeDetector {
         String declared = normalize(file.getContentType());
         String originalName = file.getOriginalFilename();
 
-        if (isSvg(head, declared, originalName)) {
-            throw ApiException.badRequest("禁止上传 SVG 文件");
+        if (isSvgz(declared, originalName)) {
+            throw ApiException.badRequest("不支持 SVGZ 压缩文件");
+        }
+        if (isSvg(head)) {
+            return image("image/svg+xml", "svg");
         }
 
         if (startsWith(head, new int[] { 0x89, 'P', 'N', 'G' })) {
@@ -80,8 +84,7 @@ public final class FileTypeDetector {
         if (mimeType == null) {
             return false;
         }
-        String normalized = mimeType.toLowerCase(Locale.ROOT);
-        return normalized.startsWith("image/") && !normalized.equals("image/svg+xml");
+        return mimeType.toLowerCase(Locale.ROOT).startsWith("image/");
     }
 
     private static DetectedFile image(String mimeType, String extension) {
@@ -105,16 +108,64 @@ public final class FileTypeDetector {
         return value.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static boolean isSvg(byte[] head, String declared, String originalName) {
-        if (declared.contains("svg")) {
+    private static boolean isSvg(byte[] head) {
+        // 以根元素判断，避免“声明 / 扩展名是 SVG、内容却是 HTML”被当成图片 inline
+        return rootElementIsSvg(asciiLower(head));
+    }
+
+    /** 跳过 BOM（已被 asciiLower 转为空格）、空白、XML 声明、注释与 DOCTYPE 后，根元素是否为 svg */
+    private static boolean rootElementIsSvg(String text) {
+        int index = 0;
+        while (index < text.length()) {
+            while (index < text.length() && Character.isWhitespace(text.charAt(index))) {
+                index++;
+            }
+            if (index >= text.length()) {
+                return false;
+            }
+            if (text.startsWith("<?", index)) {
+                int end = text.indexOf("?>", index);
+                if (end < 0) {
+                    return false;
+                }
+                index = end + 2;
+                continue;
+            }
+            if (text.startsWith("<!--", index)) {
+                int end = text.indexOf("-->", index);
+                if (end < 0) {
+                    return false;
+                }
+                index = end + 3;
+                continue;
+            }
+            if (text.startsWith("<!doctype", index)) {
+                int end = text.indexOf('>', index);
+                if (end < 0) {
+                    return false;
+                }
+                index = end + 1;
+                continue;
+            }
+            if (!text.startsWith("<svg", index)) {
+                return false;
+            }
+            int after = index + 4;
+            return after >= text.length() || isSvgTagBoundary(text.charAt(after));
+        }
+        return false;
+    }
+
+    private static boolean isSvgTagBoundary(char value) {
+        return Character.isWhitespace(value) || value == '>' || value == '/';
+    }
+
+    private static boolean isSvgz(String declared, String originalName) {
+        if (declared.contains("svgz")) {
             return true;
         }
         String lowerName = originalName == null ? "" : originalName.toLowerCase(Locale.ROOT);
-        if (lowerName.endsWith(".svg") || lowerName.endsWith(".svgz")) {
-            return true;
-        }
-        String text = asciiLower(head);
-        return text.contains("<svg") || (text.contains("<?xml") && text.contains("svg"));
+        return lowerName.endsWith(".svgz");
     }
 
     private static boolean looksLikeHtml(byte[] head) {

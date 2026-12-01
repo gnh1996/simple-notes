@@ -31,6 +31,12 @@ public class MediaController {
     private static final CacheControl MEDIA_CACHE =
             CacheControl.maxAge(Duration.ofDays(30)).cachePublic();
 
+    /**
+     * 媒体响应沙箱：SVG 作为文档被直接打开时脚本被禁用、进入 opaque origin，
+     * 外部资源引用被 default-src 'none' 阻断；作为 {@code <img>} 使用时不受影响。
+     */
+    static final String MEDIA_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+
     private final AttachmentService attachmentService;
 
     @GetMapping("/{id}")
@@ -65,6 +71,7 @@ public class MediaController {
                 .contentLength(stream.size())
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
                 .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", MEDIA_CSP)
                 .cacheControl(MEDIA_CACHE)
                 .body(body);
     }

@@ -402,13 +402,14 @@ OSS:               {MEDIA_PUBLIC_BASE_URL}/oss/{storageKey}   （Nginx → R2，
 | --- | --- | --- | --- |
 | 图片（PNG / JPEG / GIF / WebP / AVIF） | 允许 | `Content-Disposition: inline` | 缩略图；编辑器插入 `![]()` |
 | PDF / 文档 / 压缩包 / 其他 | 允许 | `Content-Disposition: attachment` | 文件卡片；编辑器插入 `[]()` |
-| SVG | **禁止** | — | 不允许上传（XSS） |
+| SVG | 允许（≤2MB） | `inline` + `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` | 图标 / 矢量图；直接打开时脚本与外部引用被阻断 |
 | HTML / XHTML / JS / CSS / XML | 可存储但**禁止 inline** | 强制 `attachment` | 仅下载，不预览 |
 | 可执行文件 | 可存储但强制下载 | `application/octet-stream` + `attachment` | 仅下载 |
 
 - 不能只信 `MultipartFile.getContentType()`；读取文件头做魔数校验：
   - PNG / JPEG / GIF / WebP 使用标准魔数；
   - AVIF 校验 `ftyp` brand；
+  - SVG 按根元素识别（跳过 BOM / XML 声明 / 注释 / DOCTYPE），不只看扩展名或声明的 MIME；
   - 其他类型无法可靠识别时回落 `application/octet-stream`；
 - 文件名不参与存储路径；`storage_key = UUID + 安全扩展名`，扩展名只用于展示 / 日志，不作为安全依据；
 - `cover_attachment_id` 只接受图片：`AttachmentService.validateCover` 增加 `mimeType.startsWith("image/")` 检查；
@@ -433,7 +434,7 @@ OSS:               {MEDIA_PUBLIC_BASE_URL}/oss/{storageKey}   （Nginx → R2，
 ### 9.1 上传
 
 ```text
-1. 校验：非空、大小（全局 20 MB + 当前模式上限）、文件策略、魔数、禁止 SVG
+1. 校验：非空、大小（全局 20 MB + 当前模式上限 + SVG 2 MB）、文件策略、魔数、SVG 根元素
 2. mode = StorageModeProvider.current()
 3. storage = router.forRead(mode)   // 启动 / 切换时已做 validate；上传路径不重复健康检查
 4. key = UUID + 安全扩展名
@@ -475,6 +476,7 @@ DIRECT 模式：
 - `Content-Type` 来自 `attachment.mime_type`；`Content-Length` 来自 `attachment.size_bytes`；
 - `Content-Disposition`：图片 `inline`，其他 `attachment`；文件名按 RFC 5987 编码；OSS 对象在 `putObject` 时写入同样的元数据；
 - `X-Content-Type-Options: nosniff`；
+- `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`：SVG 作为文档被直接打开时禁用脚本、阻断外部引用；作为 `<img>` 使用时不受影响；
 - 缓存：本地 / DB 由后端设置 `Cache-Control: public, max-age=30d`；OSS 由 R2 元数据 + Nginx 缓存；
 - Range：Nginx → R2 支持；后端本地 / DB 首版不承诺 Range，P1 再补（20 MB 上限下影响有限）。
 
@@ -517,7 +519,7 @@ https://media.example.com/oss/{key}     独立媒体域，指向同一 Nginx / R
 它不是另一台服务器，也不是另一套应用；只是给外链换一个 origin。好处：
 
 - **Cookie 隔离**：`example.com` 的 Cookie 不会发送到 `media.example.com`，即使某个文件被 inline 渲染，XSS 也拿不到主站会话；
-- **安全头隔离**：媒体域可以统一加 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: sandbox`，不影响页面；
+- **安全头隔离**：媒体域与后端 `/api/media` 统一加 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`，不影响页面；
 - **缓存 / CDN 独立**：媒体流量可以单独限速、缓存、切 CDN；
 - **迁移方便**：以后把 `media.example.com` 指向 R2 / CDN，不需要改页面域名。
 
@@ -533,7 +535,7 @@ https://media.example.com/oss/{key}     独立媒体域，指向同一 Nginx / R
 | --- | --- |
 | Cookie 隔离 | 主站 Cookie 不发送到媒体域，降低 XSS 后会话被窃取的风险 |
 | 同源隔离 | 媒体域上的 HTML / JS 不在主站 origin 执行 |
-| 独立安全头 | `nosniff`、`Content-Security-Policy: sandbox`、`Referrer-Policy` |
+| 独立安全头 | `nosniff`、`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Referrer-Policy` |
 | 独立限流 / WAF | 可按媒体域单独配置 `limit_req`、Cloudflare Rate Limiting、WAF |
 | 独立缓存 / CDN | 媒体流量与页面流量分开缓存、计费、迁移 |
 | **不能防刷** | 知道 URL 仍然可以请求媒体域；若 R2 bucket 为公开，还可绕过媒体域直连源站（当前私有 bucket 已消除该直连面） |
@@ -545,14 +547,14 @@ https://media.example.com/oss/{key}     独立媒体域，指向同一 Nginx / R
 
 - 非图片强制 `Content-Disposition: attachment`；
 - `X-Content-Type-Options: nosniff`；
-- `/oss/` 统一加 `Content-Security-Policy: sandbox`；
-- 禁止 SVG；
+- `/oss/` 与后端 `/api/media` 统一加 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`；
+- SVG 允许上传（≤2 MB），按沙箱策略 inline；
 - 不建议长期把任意文件与后台放在同一 origin。
 
 ### 10.2 安全策略
 
-- **MIME / 魔数**：不能只信 `Content-Type`；至少校验常见图片文件头；SVG 直接拒绝；未知类型回落 `application/octet-stream`。
-- **内联策略**：只有图片 inline；HTML / XHTML / JS / CSS / XML / SVG 等强制 `attachment`，避免同源 XSS。
+- **MIME / 魔数**：不能只信 `Content-Type`；至少校验常见图片文件头；SVG 按根元素识别并强制沙箱响应头，`.svgz` 拒绝；未知类型回落 `application/octet-stream`。
+- **内联策略**：只有图片 inline；HTML / XHTML / JS / CSS / XML 等强制 `attachment`，避免同源 XSS；SVG 作为图片 inline，但响应头为 `sandbox; default-src 'none'`，直接打开也无法执行脚本或引用外域。
 - **独立媒体域**：建议采用 `media.example.com`，与应用 / 管理端分开，减少 Cookie 与同源风险；Nginx 加 `X-Content-Type-Options: nosniff`。
 - **文件名**：不参与存储路径；响应头文件名安全转义；`storage_key` 只由服务端生成。
 - **路径穿越**：LOCAL 实现 `root.resolve(key).normalize()` 后必须 `startsWith(root)`。

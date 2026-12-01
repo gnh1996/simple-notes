@@ -88,7 +88,7 @@ server {
         proxy_cache_revalidate on;
 
         add_header X-Content-Type-Options nosniff always;
-        add_header Content-Security-Policy "sandbox" always;
+        add_header Content-Security-Policy "sandbox; default-src 'none'; style-src 'unsafe-inline'" always;
     }
 
     # 内部签名接口禁止外部直达

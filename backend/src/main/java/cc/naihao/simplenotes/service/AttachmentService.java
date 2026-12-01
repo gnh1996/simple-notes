@@ -38,6 +38,9 @@ import org.springframework.web.multipart.MultipartFile;
 @RequiredArgsConstructor
 public class AttachmentService {
 
+    /** SVG 是文本矢量，浏览器渲染成本远高于位图；单独限制体积（全局上限仍是 20MB）。 */
+    private static final long MAX_SVG_BYTES = 2L * 1024 * 1024;
+
     private static final String CACHE_CONTROL = "public, max-age=31536000, immutable";
 
     private final AttachmentRepository attachmentRepository;
@@ -61,6 +64,9 @@ public class AttachmentService {
         }
 
         FileTypeDetector.DetectedFile detected = FileTypeDetector.detect(file);
+        if ("image/svg+xml".equals(detected.mimeType()) && file.getSize() > MAX_SVG_BYTES) {
+            throw ApiException.badRequest("SVG 文件不能超过 2MB");
+        }
         StorageMode mode = modeProvider.current();
         if (mode == StorageMode.DATABASE && file.getSize() > properties.getDatabase().getMaxBytes()) {
             throw ApiException.badRequest("数据库模式单文件不能超过 "
