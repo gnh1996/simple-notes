@@ -69,6 +69,16 @@
   overflow-wrap: break-word;
 }
 
+/*
+ * 有序列表：Vditor 只为 ul 声明了 list-style-type，ol 依赖浏览器默认的 decimal；
+ * 而 Tailwind Preflight（@layer base）把 ol / ul / menu 统一重置为 list-style: none。
+ * Vditor 的非分层样式虽然优先，但它没给 ol 声明，编号因此消失（admin / desktop 都受影响，
+ * 博客前台不走 Tailwind，不受影响）。这里补回浏览器默认值，只落在编辑器内容区。
+ */
+.vditor .vditor-reset ol {
+  list-style-type: decimal;
+}
+
 /* 拖动表格列宽期间：锁定光标，避免顺手选中正文 */
 body.sn-col-resizing,
 body.sn-col-resizing * {
