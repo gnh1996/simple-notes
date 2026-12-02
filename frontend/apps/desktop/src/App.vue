@@ -2468,23 +2468,28 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     if (textMenu.value) {
       textMenu.value = null
+      event.preventDefault()
       return
     }
     if (listMenu.value) {
       listMenu.value = null
+      event.preventDefault()
       return
     }
     if (quickOpen.value) {
       quickOpen.value = false
+      event.preventDefault()
       return
     }
     if (focusMode.value) {
       // 专注模式下 Esc 退出；应用级浮层已经先关掉了（§2.7.2）。
       exitFocus()
+      event.preventDefault()
       return
     }
     if (!isDesktop.value && sidebarOpen.value) {
       sidebarOpen.value = false
+      event.preventDefault()
     }
     return
   }
@@ -2840,9 +2845,8 @@ function updateOnline(): void {
     <div
       v-if="loginOpen"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
-      @click.self="closeLogin"
     >
-      <div class="w-full max-w-sm">
+      <div class="w-full max-w-md">
         <LoginView @logged-in="onLoggedIn" @cancel="closeLogin" />
       </div>
     </div>
