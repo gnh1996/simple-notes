@@ -51,6 +51,11 @@ public record SettingField(
                 Boolean.toString(defaultValue), 0, null, false);
     }
 
+    /** 媒体库图片引用（附件 id）；可空，非空时由服务层校验附件存在且是图片 */
+    public static SettingField media(String key, String label) {
+        return new SettingField(key, label, SettingFieldType.MEDIA, false, "", 36, null, false);
+    }
+
     /** 枚举选择（必填 + 列表内唯一） */
     public static SettingField select(String key, String label, List<String> allowedValues) {
         return new SettingField(key, label, SettingFieldType.TEXT, true, "",

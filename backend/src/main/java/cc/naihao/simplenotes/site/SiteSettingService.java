@@ -4,6 +4,8 @@ import cc.naihao.simplenotes.common.ApiException;
 import cc.naihao.simplenotes.domain.SiteSetting;
 import cc.naihao.simplenotes.repository.SiteSettingRepository;
 import cc.naihao.simplenotes.security.SecurityUtils;
+import cc.naihao.simplenotes.service.AttachmentService;
+import cc.naihao.simplenotes.service.MediaUrlResolver;
 import cc.naihao.simplenotes.web.dto.AuthorResponse;
 import cc.naihao.simplenotes.web.dto.NavItemResponse;
 import cc.naihao.simplenotes.web.dto.SiteResponse;
@@ -41,6 +43,8 @@ public class SiteSettingService {
 
     private final SiteSettingRepository repository;
     private final ObjectMapper objectMapper;
+    private final AttachmentService attachmentService;
+    private final MediaUrlResolver mediaUrlResolver;
 
     /** 全部配置（含默认值），供管理端与页面组装使用 */
     @Transactional(readOnly = true)
@@ -259,10 +263,12 @@ public class SiteSettingService {
         }
         List<SocialLinkResponse> links = new ArrayList<>();
         for (JsonNode node : items) {
+            String iconId = blankToNull(node.path("iconAttachmentId").asText(null));
             links.add(new SocialLinkResponse(
                     node.path("type").asText(null),
                     node.path("label").asText(null),
-                    node.path("url").asText(null)));
+                    node.path("url").asText(null),
+                    iconId == null ? null : mediaUrlResolver.mediaPath(iconId)));
         }
         return links;
     }
@@ -297,6 +303,29 @@ public class SiteSettingService {
             return objectMapper.readTree(objectMapper.writeValueAsString(value));
         } catch (RuntimeException e) {
             return null;
+        }
+    }
+
+    private void validateMediaReferences(SettingDefinition definition, Object value) {
+        if (!(value instanceof Map<?, ?> root) || !(root.get("items") instanceof List<?> items)) {
+            return;
+        }
+        List<SettingField> mediaFields = definition.fields().stream()
+                .filter(field -> field.type() == SettingFieldType.MEDIA)
+                .toList();
+        if (mediaFields.isEmpty()) {
+            return;
+        }
+        for (Object row : items) {
+            if (!(row instanceof Map<?, ?> item)) {
+                continue;
+            }
+            for (SettingField field : mediaFields) {
+                Object raw = item.get(field.key());
+                if (raw instanceof String id && !id.isBlank()) {
+                    attachmentService.validateImage(id);
+                }
+            }
         }
     }
 
@@ -339,6 +368,9 @@ public class SiteSettingService {
                 Object canonical = definition.type() == SettingType.LIST
                         ? SiteSettingCatalog.validateList(definition, value)
                         : value;
+                if (definition.type() == SettingType.LIST) {
+                    validateMediaReferences(definition, canonical);
+                }
                 if ("theme.overrides".equals(definition.key())) {
                     SiteSettingCatalog.validateThemeOverrides(value);
                 }

@@ -186,7 +186,7 @@ PostSummary { slug: string; title: string; summary: string; coverUrl: string | n
 RouteView { name: string | symbol | null | undefined; path: string; params: Record<string, string | string[]>; query: Record<string, string | string[] | null>; hash: string }
 Site { name: string; tagline: string; description: string; logoUrl: string | null; faviconUrl: string | null; baseUrl: string | null; icp: string | null; policeRecord: string | null; author: Author; social: SocialLink[]; nav: NavItem[]; themeMode: string; themeOverrides: Record<string, string> | null; footerText: string; pageSize: number }
 SitePage { id: string; slug: string; title: string; content: string; visible: boolean; sort: number; updatedAt: string }
-SocialLink { type: string | null; label: string | null; url: string | null }
+SocialLink { type: string | null; label: string | null; url: string | null; iconUrl: string | null }
 SortField = 'displayAt' | 'firstPublishedAt' | 'lastPublishedAt'
 Tag { id: string; name: string; count: number }
 TagBrief { id: string; name: string }

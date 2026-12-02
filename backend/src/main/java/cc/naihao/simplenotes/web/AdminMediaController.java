@@ -30,8 +30,9 @@ public class AdminMediaController {
     public PageResponse<AttachmentResponse> list(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "24") int size,
-            @RequestParam(required = false) String keyword) {
-        return attachmentService.list(page, size, keyword);
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "false") boolean imageOnly) {
+        return attachmentService.list(page, size, keyword, imageOnly);
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

@@ -204,8 +204,10 @@
         <p v-if="site.footerText" class="foot-text">{{ site.footerText }}</p>
         <nav class="foot-links" v-if="site.social.some(item => item.url)" aria-label="Elsewhere">
           <template v-for="(s, index) in site.social" :key="(s.url || '') + '-' + index">
-            <a v-if="s.url" :href="s.url" rel="noopener noreferrer"
-               target="_blank">{{ s.label || s.type || s.url }}</a>
+            <a v-if="s.url" :href="s.url" rel="noopener noreferrer" target="_blank">
+              <img v-if="s.iconUrl" class="foot-icon" :src="s.iconUrl" alt="" loading="lazy" />
+              <span>{{ s.label || s.type || s.url }}</span>
+            </a>
           </template>
         </nav>
       </div>

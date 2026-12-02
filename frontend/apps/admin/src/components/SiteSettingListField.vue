@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, Delete, Plus } from '@element-plus/icons-vue'
-import { computed } from 'vue'
+import type { AttachmentResponse } from '@simple-notes/api'
+import { computed, ref } from 'vue'
 
+import MediaPickerDialog from '@/components/MediaPickerDialog.vue'
+import { useAuthStore } from '@/stores/auth'
 import {
   normalizeListValue,
   serializeList,
@@ -21,6 +24,29 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (event: 'update:modelValue', value: string): void }>()
+
+const auth = useAuthStore()
+const canPickMedia = computed(() => auth.can('admin:media'))
+
+const pickerOpen = ref(false)
+const pickerTarget = ref<{ index: number; key: string } | null>(null)
+const pickerTitle = ref('选择图片')
+
+function mediaUrl(id: unknown): string {
+  return `/api/media/${String(id ?? '')}`
+}
+
+function openMediaPicker(index: number, field: SettingFieldRow): void {
+  pickerTarget.value = { index, key: field.key }
+  pickerTitle.value = `选择「${field.label}」`
+  pickerOpen.value = true
+}
+
+function applyMedia(item: AttachmentResponse): void {
+  const target = pickerTarget.value
+  if (!target) return
+  updateRow(target.index, target.key, item.id ?? '')
+}
 
 function fieldDefault(field: SettingFieldRow): string | boolean {
   return field.type === 'BOOLEAN' ? field.defaultValue === 'true' : field.defaultValue
@@ -120,7 +146,13 @@ function remove(index: number): void {
         <div
           v-for="field in fields"
           :key="field.key"
-          :class="field.type === 'BOOLEAN' ? 'w-24 shrink-0' : 'min-w-0 flex-1 basis-40'"
+          :class="
+            field.type === 'BOOLEAN'
+              ? 'w-24 shrink-0'
+              : field.type === 'MEDIA'
+                ? 'w-64 shrink-0'
+                : 'min-w-0 flex-1 basis-40'
+          "
         >
           <span class="mb-1 block text-xs text-[var(--el-text-color-secondary)]">
             {{ field.label }}<span v-if="field.required" class="text-[var(--el-color-danger)]"> *</span>
@@ -130,6 +162,37 @@ function remove(index: number): void {
             :model-value="Boolean(row[field.key])"
             @update:model-value="(value) => updateRow(index, field.key, value)"
           />
+          <div v-else-if="field.type === 'MEDIA'" class="flex items-center gap-2">
+            <img
+              v-if="row[field.key]"
+              :src="mediaUrl(row[field.key])"
+              alt=""
+              class="h-10 w-10 shrink-0 rounded border border-[var(--el-border-color-lighter)] object-contain p-1"
+            />
+            <span
+              v-else
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-dashed border-[var(--el-border-color)] text-xs text-[var(--el-text-color-placeholder)]"
+            >
+              无
+            </span>
+            <el-button
+              size="small"
+              :disabled="!canPickMedia"
+              :title="canPickMedia ? '' : '需要媒体库查看权限'"
+              @click="openMediaPicker(index, field)"
+            >
+              选择
+            </el-button>
+            <el-button
+              v-if="row[field.key]"
+              link
+              type="danger"
+              size="small"
+              @click="updateRow(index, field.key, '')"
+            >
+              移除
+            </el-button>
+          </div>
           <el-select
             v-else-if="field.allowedValues.length"
             :model-value="String(row[field.key] ?? '')"
@@ -156,5 +219,7 @@ function remove(index: number): void {
         共 {{ rows.length }} 项<template v-if="maxItems"> / 最多 {{ maxItems }} 项</template>
       </span>
     </div>
+
+    <MediaPickerDialog v-model="pickerOpen" :title="pickerTitle" @select="applyMedia" />
   </div>
 </template>

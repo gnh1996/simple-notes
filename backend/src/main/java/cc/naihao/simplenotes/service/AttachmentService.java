@@ -46,6 +46,7 @@ public class AttachmentService {
     private final AttachmentRepository attachmentRepository;
     private final NoteRepository noteRepository;
     private final NoteRevisionRepository noteRevisionRepository;
+    private final SiteSettingAttachmentReference siteSettingAttachmentReference;
     private final AttachmentStorageRouter storageRouter;
     private final StorageModeProvider modeProvider;
     private final MediaUrlResolver urlResolver;
@@ -105,7 +106,7 @@ public class AttachmentService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<AttachmentResponse> list(int page, int size, String keyword) {
+    public PageResponse<AttachmentResponse> list(int page, int size, String keyword, boolean imageOnly) {
         int safePage = Math.max(page, 1);
         int safeSize = Math.clamp(size, 1, 100);
         AuthPrincipal principal = SecurityUtils.requirePrincipal();
@@ -116,6 +117,9 @@ public class AttachmentService {
                 : attachment.ownerId.eq(principal.userId());
         if (keyword != null && !keyword.isBlank()) {
             predicate = predicate.and(attachment.originalName.containsIgnoreCase(keyword.trim()));
+        }
+        if (imageOnly) {
+            predicate = predicate.and(attachment.mimeType.startsWith("image/"));
         }
 
         List<Attachment> rows = queryFactory.selectFrom(attachment)
@@ -129,7 +133,7 @@ public class AttachmentService {
         return new PageResponse<>(items, total == null ? 0 : total, safePage, safeSize);
     }
 
-    /** 删除前检查封面引用；正文内引用 v1 不做完整反向解析（孤儿清理 P1）。 */
+    /** 删除前检查封面与站点配置图标引用；正文内引用 v1 不做完整反向解析（孤儿清理 P1）。 */
     @Transactional
     public void delete(String id) {
         Attachment attachment = requireAttachment(id);
@@ -138,8 +142,9 @@ public class AttachmentService {
             throw ApiException.notFound("附件不存在");
         }
         if (noteRepository.existsByCoverAttachmentId(id)
-                || noteRevisionRepository.existsByCoverAttachmentId(id)) {
-            throw ApiException.conflict("附件仍被文章封面引用，无法删除");
+                || noteRevisionRepository.existsByCoverAttachmentId(id)
+                || siteSettingAttachmentReference.isReferenced(id)) {
+            throw ApiException.conflict("附件仍被文章封面或站点配置引用，无法删除");
         }
         attachment.markDeleted(SecurityUtils.currentUserId());
         attachmentRepository.save(attachment);
@@ -166,6 +171,19 @@ public class AttachmentService {
         }
         if (!FileTypeDetector.isImageMime(attachment.getMimeType())) {
             throw ApiException.badRequest("封面必须是图片");
+        }
+        return attachment.getId();
+    }
+
+    /** 校验附件存在且为图片（站点配置等全局引用；不限制所有者）。 */
+    @Transactional(readOnly = true)
+    public String validateImage(String attachmentId) {
+        if (attachmentId == null || attachmentId.isBlank()) {
+            return null;
+        }
+        Attachment attachment = requireAttachment(attachmentId);
+        if (!FileTypeDetector.isImageMime(attachment.getMimeType())) {
+            throw ApiException.badRequest("图标必须是图片");
         }
         return attachment.getId();
     }

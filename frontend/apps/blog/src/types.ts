@@ -10,6 +10,8 @@ export interface SocialLink {
   type: string | null
   label: string | null
   url: string | null
+  /** 媒体库图标地址（可为空；空时只显示文字） */
+  iconUrl: string | null
 }
 
 export interface NavItem {

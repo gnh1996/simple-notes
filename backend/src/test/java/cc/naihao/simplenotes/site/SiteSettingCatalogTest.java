@@ -64,7 +64,7 @@ class SiteSettingCatalogTest {
 
         assertThat(social.type()).isEqualTo(SettingType.LIST);
         assertThat(social.fields()).extracting(SettingField::key)
-                .containsExactly("type", "label", "url");
+                .containsExactly("type", "label", "url", "iconAttachmentId");
         assertThat(social.maxItems()).isEqualTo(20);
 
         assertThat(nav.type()).isEqualTo(SettingType.LIST);

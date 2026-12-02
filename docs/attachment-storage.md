@@ -381,9 +381,9 @@ OSS:               {MEDIA_PUBLIC_BASE_URL}/oss/{storageKey}   （Nginx → R2，
 | --- | --- | --- |
 | `GET /api/media/{id}` | 匿名 | LOCAL / DB 流式返回；OSS 302 到 `/oss/{key}`（稳定 / 兜底） |
 | `GET /oss/{key}` | 匿名 | OSS 直链；私有 bucket 由 Nginx `auth_request` 取预签名后代理 |
-| `POST /api/admin/media` | `admin:media` | 上传（`multipart/form-data`，字段 `file`），任意文件 |
+| `POST /api/admin/media` | `admin:media:upload` | 上传（`multipart/form-data`，字段 `file`），任意文件 |
 | `POST /api/desktop/media` | `desktop:media:upload` | 桌面端上传，复用 `AttachmentService.upload`（见 `docs/desktop-media.md`） |
-| `GET /api/admin/media` | `admin:media` | 媒体库分页列表：`page` / `size`（默认 24，上限 100）/ `keyword`（原始文件名）；按 `create_time DESC` |
+| `GET /api/admin/media` | `admin:media` | 媒体库分页列表：`page` / `size`（默认 24，上限 100）/ `keyword`（原始文件名）/ `imageOnly`（只返回图片）；按 `create_time DESC` |
 | `DELETE /api/admin/media/{id}` | `admin:media` | 软删元数据 + 清理二进制 |
 | `GET /api/admin/media/storage` | `admin:media` | 当前模式、可用模式、各模式计数、健康状态（只暴露安全摘要） |
 | `PUT /api/admin/media/storage` | `admin:media:storage` | 运行时切换新上传介质，body `{ "mode": "LOCAL\|OSS\|DATABASE" }` |
@@ -485,7 +485,7 @@ DIRECT 模式：
 当前语义：软删元数据 + 立即删除二进制，不支持附件恢复。保留该语义：
 
 1. 校验归属 / 超管；
-2. 检查 `note.cover_attachment_id` / `note_revision.cover_attachment_id` 引用；
+2. 检查 `note.cover_attachment_id` / `note_revision.cover_attachment_id` 与站点配置 `social.links[].iconAttachmentId` 引用；
 3. `markDeleted` 并保存；
 4. 提交后按行 `storage_mode` 删除二进制：
    - DATABASE：同一事务内删除 blob（回滚安全）；

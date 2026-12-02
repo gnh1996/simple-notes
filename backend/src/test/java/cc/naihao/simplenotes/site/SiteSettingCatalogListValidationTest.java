@@ -33,7 +33,8 @@ class SiteSettingCatalogListValidationTest {
         assertThat(items).containsExactly(Map.of(
                 "type", "",
                 "label", "GitHub",
-                "url", "https://github.com/example"));
+                "url", "https://github.com/example",
+                "iconAttachmentId", ""));
     }
 
     @Test

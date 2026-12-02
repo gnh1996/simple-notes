@@ -46,7 +46,8 @@ public final class SiteSettingCatalog {
     private static final List<SettingField> SOCIAL_FIELDS = List.of(
             SettingField.text("type", "类型", 30),
             SettingField.text("label", "显示名", 50),
-            SettingField.url("url", "链接", 500));
+            SettingField.url("url", "链接", 500),
+            SettingField.media("iconAttachmentId", "图标"));
 
     private static final List<SettingField> NAV_FIELDS = List.of(
             SettingField.select("key", "页面", NAV_KEYS),
@@ -187,7 +188,7 @@ public final class SiteSettingCatalog {
             }
             return switch (field.type()) {
                 case BOOLEAN -> Boolean.parseBoolean(field.defaultValue());
-                case TEXT, URL -> field.defaultValue();
+                case TEXT, URL, MEDIA -> field.defaultValue();
             };
         }
         return switch (field.type()) {
@@ -197,7 +198,7 @@ public final class SiteSettingCatalog {
                 }
                 yield bool;
             }
-            case TEXT, URL -> {
+            case TEXT, URL, MEDIA -> {
                 if (!(value instanceof String text)) {
                     throw ApiException.badRequest(path + " 必须是字符串");
                 }

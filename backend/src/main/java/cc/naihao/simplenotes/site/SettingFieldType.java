@@ -4,5 +4,7 @@ package cc.naihao.simplenotes.site;
 public enum SettingFieldType {
     TEXT,
     URL,
-    BOOLEAN
+    BOOLEAN,
+    /** 媒体库图片引用：值为附件 id，由服务层校验存在性与图片类型 */
+    MEDIA
 }

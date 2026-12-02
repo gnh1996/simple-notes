@@ -860,7 +860,8 @@
     "SocialLink": {
       "type": "string | null",
       "label": "string | null",
-      "url": "string | null"
+      "url": "string | null",
+      "iconUrl": "string | null"
     },
     "SortField": "'displayAt' | 'firstPublishedAt' | 'lastPublishedAt'",
     "Tag": {

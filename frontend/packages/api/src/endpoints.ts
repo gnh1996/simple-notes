@@ -159,6 +159,8 @@ export interface MediaListQuery {
   size?: number
   /** 模糊匹配原始文件名 */
   keyword?: string
+  /** 只返回图片（媒体库图标选择等场景） */
+  imageOnly?: boolean
 }
 
 export interface TagContentQuery {

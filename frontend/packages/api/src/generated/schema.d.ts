@@ -1644,6 +1644,7 @@ export interface components {
             type?: string;
             label?: string;
             url?: string;
+            iconUrl?: string;
         };
         PageResponsePublishedPostSummary: {
             items: components["schemas"]["PublishedPostSummary"][];
@@ -3544,6 +3545,7 @@ export interface operations {
                 page?: number;
                 size?: number;
                 keyword?: string;
+                imageOnly?: boolean;
             };
             header?: never;
             path?: never;
