@@ -136,6 +136,7 @@ GET /api/desktop/posts/sync?cursor=<opaque>&limit=500
 ### 3.7 文件夹
 
 - 全量拉取 `GET /api/desktop/note-folders`（量小，无需游标），本地保留 dirty 行不被覆盖；
+- **新建只 upsert 响应里的那一条**（`UpsertRemoteFolder`），禁止拿全量对账函数传单条：全量会删除「不在列表里」的镜像行，导致其他云端文件夹暂时消失。
 - 本地镜像保存 `parentId` / `createTime`，排序与 admin 一致：`sort ASC, create_time DESC`；父子写入顺序不敏感（SQLite 无自引用外键）；
 - 在线新建（服务端生成 id）+ 可选 `parentId`；改名 / 删除先落本地，再推送，失败进 outbox；
 - **树形**：根为第 1 级、最多 5 级；同父级唯一、跨层级可同名；有子文件夹时禁止删除；

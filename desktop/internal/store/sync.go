@@ -459,22 +459,37 @@ func (s *Store) UpsertRemoteFolders(scopeID string, folders []FolderRow) error {
 	}
 
 	for _, folder := range folders {
-		if _, err := tx.Exec(`
-			INSERT INTO folder_local (scope_id, id, parent_id, name, sort, create_time, dirty, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-			ON CONFLICT(scope_id, id) DO UPDATE SET
-				parent_id  = excluded.parent_id,
-				name       = excluded.name,
-				sort       = excluded.sort,
-				create_time = CASE WHEN folder_local.create_time = 0 THEN excluded.create_time
-				                   ELSE folder_local.create_time END,
-				updated_at = excluded.updated_at
-			WHERE folder_local.dirty = 0
-		`, scopeID, folder.ID, folder.ParentID, folder.Name, folder.Sort, folder.CreateTime, folder.UpdatedAt); err != nil {
+		if err := upsertRemoteFolder(tx, scopeID, folder); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// UpsertRemoteFolder 写入 / 更新单个云端文件夹镜像（dirty=0），不删除其他文件夹。
+// 新建文件夹只能走这里：用全量 UpsertRemoteFolders 传单条会把其他云端文件夹当成「服务端已删除」删掉。
+func (s *Store) UpsertRemoteFolder(scopeID string, folder FolderRow) error {
+	return upsertRemoteFolder(s.db, scopeID, folder)
+}
+
+type folderExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func upsertRemoteFolder(exec folderExecer, scopeID string, folder FolderRow) error {
+	_, err := exec.Exec(`
+		INSERT INTO folder_local (scope_id, id, parent_id, name, sort, create_time, dirty, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+		ON CONFLICT(scope_id, id) DO UPDATE SET
+			parent_id  = excluded.parent_id,
+			name       = excluded.name,
+			sort       = excluded.sort,
+			create_time = CASE WHEN folder_local.create_time = 0 THEN excluded.create_time
+			                   ELSE folder_local.create_time END,
+			updated_at = excluded.updated_at
+		WHERE folder_local.dirty = 0
+	`, scopeID, folder.ID, folder.ParentID, folder.Name, folder.Sort, folder.CreateTime, folder.UpdatedAt)
+	return err
 }
 
 // SaveFolderLocal 写入云端文件夹的本地镜像改名（dirty=1）；create_time 只在首次写入时设置。
@@ -634,11 +649,30 @@ func (s *Store) DeleteNoteLocal(scopeID, id string) error {
 
 // MoveNoteScope 把一条纯本地笔记迁移到服务端 scope（保留 id，替换文件夹）。
 func (s *Store) MoveNoteScope(fromScope, toScope, id, folderID string) error {
-	result, err := s.db.Exec(`
+	return s.moveNoteScope(fromScope, toScope, id, folderID, nil, "")
+}
+
+// MoveNoteScopeWithContent 迁移 scope 的同时写入改写后的正文与 hash（同一次 UPDATE）。
+// 用于「同步到云端」：图片引用会从 local-media 改写为服务端 URL，必须与 scope 一起落库，
+// 否则本地缓存会继续返回旧引用，后续保存也会把旧引用重新推回服务端。
+func (s *Store) MoveNoteScopeWithContent(fromScope, toScope, id, folderID, content, hash string) error {
+	return s.moveNoteScope(fromScope, toScope, id, folderID, &content, hash)
+}
+
+func (s *Store) moveNoteScope(fromScope, toScope, id, folderID string, content *string, hash string) error {
+	query := `
 		UPDATE note_local
-		   SET scope_id = ?, folder_id = ?, dirty = 1, updated_at = ?
-		 WHERE scope_id = ? AND id = ?
-	`, toScope, nullable(folderID), time.Now().UnixMilli(), fromScope, id)
+		   SET scope_id = ?, folder_id = ?, dirty = 1, updated_at = ?`
+	args := []any{toScope, nullable(folderID), time.Now().UnixMilli()}
+	if content != nil {
+		query += `, content = ?, content_loaded = 1, local_hash = ?`
+		args = append(args, *content, hash)
+	}
+	query += `
+		 WHERE scope_id = ? AND id = ?`
+	args = append(args, fromScope, id)
+
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
 		return err
 	}

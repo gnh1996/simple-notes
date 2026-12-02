@@ -143,6 +143,8 @@ const { isDesktop } = useBreakpoint()
 const { mode: themeMode, isDark, setMode: setThemeMode } = useTheme()
 const editorTheme = computed<'light' | 'dark'>(() => (isDark.value ? 'dark' : 'light'))
 const activeTab = computed(() => tabs.value.find((tab) => tab.key === activeKey.value) ?? null)
+/** 当前文档区（单编辑器实例）；保存 / 切换 / 同步前读取编辑器实时内容。 */
+const documentRef = ref<{ getValue: () => string } | null>(null)
 const unsaved = computed(() => tabs.value.some((tab) => tab.dirty || tab.saveState === 'saving'))
 const windowTitle = computed(() => {
   const tab = activeTab.value
@@ -719,6 +721,7 @@ async function openFileTab(file: LocalFile): Promise<DocumentTab | null> {
   if (!canOpenTab()) {
     return null
   }
+  await flushActiveNote()
   const tab = addTab(createFileTab(file))
   activeKey.value = tab.key
   persistTabs()
@@ -855,6 +858,7 @@ async function openNote(note: NoteRow): Promise<void> {
   if (!canOpenTab()) {
     return
   }
+  await flushActiveNote()
   opening.value = true
   error.value = ''
   try {
@@ -884,8 +888,28 @@ async function openNote(note: NoteRow): Promise<void> {
   }
 }
 
+/**
+ * Vditor 的 input 回调按 undoDelay 防抖：刚输入的内容可能还没同步到 tab.content。
+ * 在保存 / 切换 / 关闭 / 同步前把编辑器实时值带回标签，避免丢字或把旧正文写到云端。
+ */
+function syncActiveEditorValue(tab: DocumentTab | null): void {
+  if (!tab || tab.key !== activeKey.value || !tab.loaded) {
+    return
+  }
+  const value = documentRef.value?.getValue?.()
+  if (typeof value !== 'string' || value === tab.content) {
+    return
+  }
+  tab.content = value
+  tab.dirty = true
+  if (tab.saveState !== 'saving' && tab.saveState !== 'conflict') {
+    tab.saveState = 'idle'
+  }
+}
+
 async function flushActiveNote(): Promise<void> {
   const tab = activeTab.value
+  syncActiveEditorValue(tab)
   if (tab && tab.source !== 'file' && tab.dirty && tab.loaded) {
     await saveNote(tab, { silent: true })
   }
@@ -920,6 +944,8 @@ async function newNote(target: 'local' | 'server' = 'local'): Promise<void> {
       : ''
   if (!serverTarget) {
     const current = activeTab.value
+    // 编辑器的 input 有防抖，判断「空白笔记」前先取实时内容，避免刚输入就提示复用空白笔记。
+    syncActiveEditorValue(current)
     // 复用空白笔记必须要求目标文件夹一致：切换文件夹后新建要落到当前文件夹。
     if (
       current?.source === 'local' &&
@@ -935,6 +961,7 @@ async function newNote(target: 'local' | 'server' = 'local'): Promise<void> {
   if (!canOpenTab()) {
     return
   }
+  await flushActiveNote()
   creatingNote.value = true
   error.value = ''
   try {
@@ -1244,6 +1271,8 @@ async function confirmImport(payload: { title: string; target: 'local' | 'server
   importing.value = true
   error.value = ''
   try {
+    // 纳入管理复制的是「当前编辑器内容」，防止 Vditor input 防抖导致最后一段输入缺席。
+    syncActiveEditorValue(source)
     const result = await NotesService.ImportFile({
       title: payload.title,
       content: source.content,
@@ -1274,6 +1303,11 @@ async function confirmImport(payload: { title: string; target: 'local' | 'server
     sourceFilter.value = noteTab.source === 'local' ? 'local' : 'server'
     persistTabs()
     await refreshAfterMutation()
+    // 纳入管理后源文件不再被跟踪：从「最近文件」移除，避免资料库残留旧文件入口（磁盘文件不动）。
+    if (source.file?.path) {
+      await LocalFileService.RemoveRecent(source.file.path).catch(() => {})
+      await loadRecent()
+    }
     message.value = result.message
   } catch (err) {
     setError(err, 'notes.import', '纳入管理失败')
@@ -1309,13 +1343,30 @@ async function confirmPromote(): Promise<void> {
   }
   promoting.value = true
   error.value = ''
+  const tab = promoteTab.value
   try {
+    // 编辑器正文是防抖落库的，直接 PromoteLocal 会读到旧正文；先同步实时内容并 flush 当前标签。
+    syncActiveEditorValue(tab)
+    if (tab && tab.dirty) {
+      if (tab.source === 'file' || !tab.loaded) {
+        showError('文档尚未加载，无法同步到云端', 'notes.promote')
+        return
+      }
+      if (!tab.title.trim()) {
+        showError('标题不能为空', 'notes.promote')
+        return
+      }
+      const saved = await saveNote(tab, { silent: true })
+      if (!saved) {
+        showError(tab.saveMessage || '保存失败，未能同步到云端', 'notes.promote')
+        return
+      }
+    }
     const result = await NotesService.PromoteLocal(id, promoteFolderId.value)
     if (!result?.note) {
       showError(result?.message ?? '同步到云端失败', 'notes.promote')
       return
     }
-    const tab = promoteTab.value
     if (tab) {
       const previousKey = tab.key
       tab.note = noteMetaFromRow(result.note, session.value?.scopeId ?? 'local')
@@ -1324,7 +1375,8 @@ async function confirmPromote(): Promise<void> {
       tab.content = result.note.content ?? tab.content
       tab.loaded = true
       tab.dirty = result.state !== 'synced'
-      tab.saveState = result.state === 'synced' ? (tab.note.localOnly ? 'saved' : 'synced') : 'offline'
+      tab.saveState =
+        result.state === 'synced' ? (tab.note.localOnly ? 'saved' : 'synced') : result.state === 'offline' ? 'offline' : 'error'
       tab.saveMessage = result.state === 'synced' ? '' : result.message
       const key =
         tab.note.localOnly || !session.value
@@ -1336,6 +1388,7 @@ async function confirmPromote(): Promise<void> {
     promoteOpen.value = false
     if (result.note && !result.note.localOnly) {
       folderId.value = ''
+      keyword.value = ''
       sourceFilter.value = 'server'
     }
     await refreshAfterMutation()
@@ -1520,6 +1573,7 @@ function onDocumentAction(action: DocumentAction): void {
 }
 
 function requestCloseTab(tab: DocumentTab): void {
+  syncActiveEditorValue(tab)
   if (tab.source === 'file' && tab.dirty) {
     closeDialog.value = { mode: 'tab', tab, files: [tab] }
     return
@@ -1572,6 +1626,10 @@ async function requestCloseAll(): Promise<void> {
 }
 
 async function flushNotes(target: DocumentTab[] = tabs.value): Promise<void> {
+  const active = activeTab.value
+  if (active && target.includes(active)) {
+    syncActiveEditorValue(active)
+  }
   for (const tab of target) {
     ensureNoteTitle(tab)
     if (tab.source !== 'file' && tab.dirty && tab.loaded) {
@@ -2784,6 +2842,7 @@ function updateOnline(): void {
 
         <DocumentView
           v-else
+          ref="documentRef"
           :tab="activeTab"
           :theme="editorTheme"
           :folder-options="folderOptions"

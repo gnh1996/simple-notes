@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"cc.naihao/simplenotes/desktop/internal/api"
@@ -41,10 +42,25 @@ type Result struct {
 }
 
 type folderPayload struct {
-	ID       string `json:"id"`
-	ParentID string `json:"parentId"`
-	Name     string `json:"name"`
-	Sort     int    `json:"sort"`
+	ID         string `json:"id"`
+	ParentID   string `json:"parentId"`
+	Name       string `json:"name"`
+	Sort       int    `json:"sort"`
+	CreateTime string `json:"createTime"`
+	UpdateTime string `json:"updateTime"`
+}
+
+func parseFolderTime(raw string) int64 {
+	if raw == "" {
+		return 0
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return parsed.UnixMilli()
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return parsed.UnixMilli()
+	}
+	return 0
 }
 
 // List 返回当前账号的文件夹镜像；未登录 / 免登录模式返回空列表。
@@ -99,14 +115,16 @@ func (s *Service) Create(name, target, parentID string) (*Result, error) {
 		return nil, fmt.Errorf("解析响应: %w", err)
 	}
 	created.ParentID = parent
-	if err := s.db.UpsertRemoteFolders(scope.ScopeID, []store.FolderRow{{
+	folder := store.FolderRow{
 		ID: created.ID, ParentID: created.ParentID, Name: created.Name, Sort: created.Sort,
-	}}); err != nil {
+		CreateTime: parseFolderTime(created.CreateTime),
+		UpdatedAt:  parseFolderTime(created.UpdateTime),
+	}
+	// 只 upsert 这一条：全量 UpsertRemoteFolders(单条) 会删掉镜像里其他云端文件夹。
+	if err := s.db.UpsertRemoteFolder(scope.ScopeID, folder); err != nil {
 		return nil, err
 	}
-	return &Result{State: "ok", Folder: &store.FolderRow{
-		ID: created.ID, ParentID: created.ParentID, Name: created.Name, Sort: created.Sort,
-	}}, nil
+	return &Result{State: "ok", Folder: &folder}, nil
 }
 
 // createLocal 新建本地文件夹：本地生成 id，不触网、不写 outbox。

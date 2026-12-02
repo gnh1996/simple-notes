@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"cc.naihao/simplenotes/desktop/internal/api"
+	"cc.naihao/simplenotes/desktop/internal/media"
 	"cc.naihao/simplenotes/desktop/internal/store"
 )
 
@@ -320,5 +324,148 @@ func TestPromoteLocalFallsBackOnServerRejection(t *testing.T) {
 	local, found, _ := db.GetNote("local", imported.Note.ID)
 	if !found || local.Dirty {
 		t.Fatalf("回退后的本地行错误: found=%v row=%+v", found, local)
+	}
+}
+
+var promoteTestPNG = []byte{
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+	0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+	0x42, 0x60, 0x82,
+}
+
+func openPromoteStore(t *testing.T) *store.Store {
+	t.Helper()
+	db, err := store.OpenAt(filepath.Join(t.TempDir(), "desktop.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.SaveScope(store.Scope{
+		ScopeID: "srv:s", ServerURL: "http://s", UserID: "u", Username: "u",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetToken("token"); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func seedLocalMedia(t *testing.T, db *store.Store) {
+	t.Helper()
+	root := filepath.Join(filepath.Dir(db.Path()), "media", "local")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "att1.png"), promoteTestPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertLocalAttachment(store.LocalAttachment{
+		ID: "att1", ScopeID: "local", OriginalName: "a.png",
+		MimeType: "image/png", SizeBytes: int64(len(promoteTestPNG)), StorageKey: "att1.png",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPromoteLocalPersistsRewrittenMediaRefs(t *testing.T) {
+	db := openPromoteStore(t)
+	seedLocalMedia(t, db)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/desktop/media":
+			_, _ = w.Write([]byte(`{"id":"srv-att"}`))
+		case "/desktop/notes":
+			_, _ = w.Write([]byte(`{"version":3}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	apiService := api.New(db, server.URL)
+	svc := New(db, apiService, media.New(db, apiService))
+
+	row := store.NoteRow{
+		ID: "n1", Kind: "NOTE", Title: "带图", Content: "正文 ![a](local-media/att1) 结束",
+		ContentLoaded: true, UpdatedAt: time.Now().UnixMilli(),
+	}
+	if err := db.InsertNoteLocal("local", row, "[]", ContentHash(row)); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.PromoteLocal("n1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "synced" || result.Note == nil {
+		t.Fatalf("result = %+v", result)
+	}
+	moved, found, err := db.GetNote("srv:s", "n1")
+	if err != nil || !found {
+		t.Fatalf("moved: found=%v err=%v", found, err)
+	}
+	if !strings.Contains(moved.Content, "/api/media/srv-att") {
+		t.Fatalf("本地缓存应改写为服务端引用，实际: %q", moved.Content)
+	}
+	if !strings.Contains(result.Note.Content, "/api/media/srv-att") {
+		t.Fatalf("返回内容应改写为服务端引用，实际: %q", result.Note.Content)
+	}
+}
+
+func TestPromoteLocalRestoresLocalRefsOnRejection(t *testing.T) {
+	db := openPromoteStore(t)
+	seedLocalMedia(t, db)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/desktop/media":
+			_, _ = w.Write([]byte(`{"id":"srv-att"}`))
+		case "/desktop/notes":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"message":"bad"}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	apiService := api.New(db, server.URL)
+	svc := New(db, apiService, media.New(db, apiService))
+
+	original := "正文 ![a](local-media/att1) 结束"
+	row := store.NoteRow{
+		ID: "n1", Kind: "NOTE", Title: "带图", Content: original,
+		ContentLoaded: true, UpdatedAt: time.Now().UnixMilli(),
+	}
+	if err := db.InsertNoteLocal("local", row, "[]", ContentHash(row)); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.PromoteLocal("n1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "error" || result.Note == nil || !result.Note.LocalOnly {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Note.Content != original {
+		t.Fatalf("回退后返回内容应恢复本地引用，实际: %q", result.Note.Content)
+	}
+	local, found, err := db.GetNote("local", "n1")
+	if err != nil || !found {
+		t.Fatalf("local: found=%v err=%v", found, err)
+	}
+	if local.Content != original {
+		t.Fatalf("回退后本地缓存应恢复本地引用，实际: %q", local.Content)
 	}
 }

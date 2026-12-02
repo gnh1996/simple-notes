@@ -667,13 +667,31 @@ func (s *Service) ImportFile(input ImportInput) (*SaveResult, error) {
 
 // fallbackToLocal 在云端明确拒绝创建时把笔记退回本地「未分类」，避免留下无法保存的脏行。
 func (s *Service) fallbackToLocal(scopeID string, result *SaveResult) *SaveResult {
+	return s.fallbackToLocalWithContent(scopeID, result, "")
+}
+
+// fallbackToLocalWithContent 额外恢复迁移前的正文（图片引用仍是 local-media），
+// 只在「本地 → 云端」这类本地引用仍然有效的场景传入；普通新建失败传空串。
+func (s *Service) fallbackToLocalWithContent(scopeID string, result *SaveResult, originalContent string) *SaveResult {
 	if result == nil || result.State != "error" || result.Note == nil {
 		return result
 	}
-	if err := s.db.MoveNoteScope(scopeID, "local", result.Note.ID, ""); err != nil {
-		return result
+	row := result.Note
+	if originalContent == "" {
+		if err := s.db.MoveNoteScope(scopeID, "local", row.ID, ""); err != nil {
+			return result
+		}
+	} else {
+		snapshot := *row
+		snapshot.Content = originalContent
+		snapshot.FolderID = ""
+		hash := ContentHash(snapshot)
+		if err := s.db.MoveNoteScopeWithContent(scopeID, "local", row.ID, "", originalContent, hash); err != nil {
+			return result
+		}
+		row.Content = originalContent
 	}
-	_ = s.db.MarkLocalOnlySaved("local", result.Note.ID)
+	_ = s.db.MarkLocalOnlySaved("local", row.ID)
 	result.Note.LocalOnly = true
 	result.Note.FolderID = ""
 	result.Note.Dirty = false
@@ -703,6 +721,7 @@ func (s *Service) PromoteLocal(id, folderID string) (*SaveResult, error) {
 	if !row.ContentLoaded {
 		return nil, errors.New("笔记正文尚未加载")
 	}
+	originalContent := row.Content
 	content := row.Content
 	if s.media != nil {
 		content, err = s.media.RewriteLocalRefsToServer(content)
@@ -711,19 +730,20 @@ func (s *Service) PromoteLocal(id, folderID string) (*SaveResult, error) {
 		}
 	}
 	folderID = s.normalizeFolderID(scope.ScopeID, folderID)
-	if err := s.db.MoveNoteScope("local", scope.ScopeID, id, folderID); err != nil {
-		return nil, fmt.Errorf("迁移本地笔记: %w", err)
-	}
 	row.Content = content
 	row.FolderID = folderID
 	row.Dirty = true
 	row.LocalOnly = false
 	hash := ContentHash(row)
+	// 图片引用已改写为服务端 URL，必须和 scope 一起落库；否则本地缓存 / 后续保存会把旧引用带回。
+	if err := s.db.MoveNoteScopeWithContent("local", scope.ScopeID, id, folderID, content, hash); err != nil {
+		return nil, fmt.Errorf("迁移本地笔记: %w", err)
+	}
 	res, err := s.pushCreate(scope.ScopeID, row, hash)
 	if err != nil {
 		return nil, err
 	}
-	result := s.fallbackToLocal(scope.ScopeID, res)
+	result := s.fallbackToLocalWithContent(scope.ScopeID, res, originalContent)
 	if result != nil && result.State == "synced" && s.media != nil {
 		_ = s.media.Cleanup()
 	}

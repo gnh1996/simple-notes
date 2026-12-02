@@ -1,6 +1,8 @@
 package folders
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -101,5 +103,53 @@ func TestFolderWritesRequireLoginForCloudTarget(t *testing.T) {
 	}
 	if _, err := svc.Delete("remote-id"); err == nil {
 		t.Fatal("未登录不能删除云端文件夹")
+	}
+}
+
+func TestCreateCloudFolderKeepsOtherMirrorFolders(t *testing.T) {
+	svc, db := openTestFolders(t)
+	scope := store.Scope{ScopeID: "srv:s", ServerURL: "http://s", UserID: "u", Username: "u"}
+	if err := db.SaveScope(scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetToken("token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertRemoteFolders(scope.ScopeID, []store.FolderRow{
+		{ID: "f1", Name: "已有一"},
+		{ID: "f2", Name: "已有二"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/desktop/note-folders" || r.Method != http.MethodPost {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"f3","parentId":null,"name":"新文件夹","sort":0,` +
+			`"createTime":"2026-12-02T12:00:00Z","updateTime":"2026-12-02T12:00:00Z"}`))
+	}))
+	defer server.Close()
+
+	svc = New(db, api.New(db, server.URL))
+	created, err := svc.Create("新文件夹", "server", "")
+	if err != nil || created == nil || created.State != "ok" || created.Folder == nil {
+		t.Fatalf("create = %+v, err=%v", created, err)
+	}
+
+	folders, err := db.ListFolders(scope.ScopeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		names = append(names, folder.Name)
+	}
+	if len(folders) != 3 {
+		t.Fatalf("新建云端文件夹不应删除其他镜像，实际: %v", names)
+	}
+	if created.Folder.CreateTime == 0 {
+		t.Fatalf("新建文件夹应写入服务端创建时间: %+v", created.Folder)
 	}
 }

@@ -263,6 +263,8 @@ function onPaste(event: ClipboardEvent): void {
 // 供导出（后续 PDF / 打印）复用：当前文档手动调整过的表格列宽（百分比，按表格序号）。
 // 会话态数据，只存在编辑器的渲染层，getValue() / Markdown 正文不受影响。
 defineExpose({
+  // Vditor 的 input 回调会按 undoDelay 防抖；保存 / 切换 / 同步前读取实时值，避免最后一段输入丢失。
+  getValue: () => editor?.getValue() ?? props.modelValue,
   getTableColumnWidths: () => resize?.getWidths() ?? [],
   getScrollTop: () => scrollEl?.scrollTop ?? 0,
   setScrollTop: (top: number) => {

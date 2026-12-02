@@ -44,6 +44,13 @@ const emit = defineEmits<{
 }>()
 
 const menuOpen = ref(false)
+const markdownEditor = ref<{ getValue: () => string } | null>(null)
+
+// App 层在保存 / 切换 / 同步前读取编辑器实时内容（Vditor input 有 undoDelay 防抖）。
+defineExpose({
+  getValue: () => markdownEditor.value?.getValue() ?? props.tab.content,
+})
+
 const mediaContext = computed(() => {
   if (props.tab.source === 'file') {
     const token = props.tab.file?.mediaToken
@@ -324,6 +331,7 @@ function publishLabel(value: string): string {
       <!-- 不再叠加外层上下留白：垂直预算只留给正文（§2.7） -->
       <div v-else class="mx-auto h-full w-full px-6" :class="[widthClass, focus ? 'sn-focus' : '']">
         <MarkdownEditor
+          ref="markdownEditor"
           :model-value="tab.content"
           :theme="theme"
           :reset-key="tab.key"
