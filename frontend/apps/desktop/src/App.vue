@@ -100,7 +100,6 @@ const tabs = ref<DocumentTab[]>([])
 const activeKey = ref('')
 const syncing = ref(false)
 const opening = ref(false)
-const pendingOutbox = ref(0)
 const creatingNote = ref(false)
 const message = ref('')
 const error = ref('')
@@ -1097,9 +1096,6 @@ async function saveNote(tab: DocumentTab, options: { silent?: boolean } = {}): P
       void reloadFolders()
       void loadList()
     }
-    if (session.value) {
-      void refreshPending()
-    }
     return result.state !== 'error'
   } catch (err) {
     tab.saveState = 'error'
@@ -1509,9 +1505,14 @@ async function deleteNoteTab(tab: DocumentTab): Promise<void> {
   }
   error.value = ''
   try {
+    // 删除前取消该标签的待推送保存，避免 PUT 在 DELETE 之后到达。
+    clearSaveTimer(tab.key)
     const result = await NotesService.Delete(tab.note.id)
-    if (result?.state === 'error') {
-      showError(result.message, 'notes.delete')
+    if (result?.state !== 'deleted') {
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      showError(result?.message ?? '删除失败', 'notes.delete')
       return
     }
     removeTabs(new Set([tab.key]))
@@ -1837,20 +1838,8 @@ async function loadQuickIndex(): Promise<void> {
   }
 }
 
-async function refreshPending(): Promise<void> {
-  if (!session.value) {
-    pendingOutbox.value = 0
-    return
-  }
-  try {
-    pendingOutbox.value = (await SyncService.Pending()) ?? 0
-  } catch {
-    pendingOutbox.value = 0
-  }
-}
-
 async function refreshAfterMutation(): Promise<void> {
-  await Promise.all([reloadFolders(), loadList(), loadQuickIndex(), refreshPending()])
+  await Promise.all([reloadFolders(), loadList(), loadQuickIndex()])
 }
 
 async function refreshIndex(manual: boolean): Promise<void> {
@@ -1866,11 +1855,8 @@ async function refreshIndex(manual: boolean): Promise<void> {
   try {
     const result = await SyncService.Refresh()
     online.value = true
-    if (result) {
-      pendingOutbox.value = result.pending
-      if (manual) {
-        message.value = `索引已同步：随手记 ${result.notes} · 文章 ${result.posts} · 文件夹 ${result.folders}`
-      }
+    if (result && manual) {
+      message.value = `索引已同步：随手记 ${result.notes} · 文章 ${result.posts} · 文件夹 ${result.folders}`
     }
   } catch (err) {
     reportSyncError(err)
@@ -1880,30 +1866,14 @@ async function refreshIndex(manual: boolean): Promise<void> {
   await refreshAfterMutation()
 }
 
-async function retryOutbox(): Promise<void> {
-  if (!session.value) {
-    return
-  }
-  try {
-    const result = await SyncService.Flush()
-    pendingOutbox.value = result?.pending ?? 0
-    if ((result?.replayed ?? 0) > 0) {
-      message.value = `已重试 ${result?.replayed ?? 0} 项`
-      await refreshAfterMutation()
-    } else {
-      message.value = '没有到期的重试项'
-    }
-    await refreshPending()
-  } catch (err) {
-    setError(err, 'sync.flush', '重试待同步项失败')
-  }
-}
-
 async function createFolder(name: string, parentId = ''): Promise<void> {
   try {
     const target = sourceFilter.value === 'local' ? 'local' : 'server'
     const result = await FoldersService.Create(name, target, parentId)
     if (result?.state !== 'ok') {
+      if (result?.state === 'offline') {
+        online.value = false
+      }
       showError(result?.message ?? '创建文件夹失败', 'folders.create')
       return
     }
@@ -1912,7 +1882,6 @@ async function createFolder(name: string, parentId = ''): Promise<void> {
       next.delete(parentId)
       collapsedFolders.value = next
     }
-    await refreshPending()
     await reloadFolders()
     message.value = result.message || '文件夹已创建'
   } catch (err) {
@@ -1923,14 +1892,16 @@ async function createFolder(name: string, parentId = ''): Promise<void> {
 async function renameFolder(folder: FolderRow, name: string): Promise<void> {
   try {
     const result = await FoldersService.Rename(folder.id, name)
-    if (result?.state === 'error') {
-      showError(result.message, 'folders.rename')
+    if (result?.state !== 'ok') {
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      showError(result?.message ?? '重命名文件夹失败', 'folders.rename')
       return
     }
     if (result?.message) {
       message.value = result.message
     }
-    await refreshPending()
     await reloadFolders()
     await loadList()
   } catch (err) {
@@ -1941,8 +1912,11 @@ async function renameFolder(folder: FolderRow, name: string): Promise<void> {
 async function deleteFolder(folder: FolderRow): Promise<void> {
   try {
     const result = await FoldersService.Delete(folder.id)
-    if (result?.state === 'error') {
-      showError(result.message, 'folders.delete')
+    if (result?.state !== 'ok') {
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      showError(result?.message ?? '删除文件夹失败', 'folders.delete')
       return
     }
     if (folderId.value === folder.id) {
@@ -1953,7 +1927,6 @@ async function deleteFolder(folder: FolderRow): Promise<void> {
         tab.note.folderId = ''
       }
     }
-    await refreshPending()
     await refreshAfterMutation()
     message.value = result?.message ?? ''
   } catch (err) {
@@ -2158,7 +2131,7 @@ async function bootstrap(): Promise<void> {
   }
   await Promise.all([loadRecent(), loadUIState()])
   await restoreTabs()
-  await Promise.all([reloadFolders(), loadList(), loadQuickIndex(), refreshPending()])
+  await Promise.all([reloadFolders(), loadList(), loadQuickIndex()])
   loadingRestore.value = false
   if (session.value) {
     void refreshIndex(false)
@@ -2211,7 +2184,6 @@ async function logout(): Promise<void> {
   session.value = null
   status.value = null
   serverVersion.value = ''
-  pendingOutbox.value = 0
   syncError.value = ''
   if (sourceFilter.value === 'server') {
     sourceFilter.value = 'local'
@@ -2381,9 +2353,14 @@ async function runListMenu(key: string): Promise<void> {
 async function deleteNoteRow(note: NoteRow): Promise<void> {
   error.value = ''
   try {
+    // 删除前取消对应标签的待推送保存，避免 PUT 在 DELETE 之后到达。
+    clearSaveTimer(tabKeyForNote(note, scopeIdForNote(note)))
     const result = await NotesService.Delete(note.id)
-    if (result?.state === 'error') {
-      showError(result.message, 'notes.delete')
+    if (result?.state !== 'deleted') {
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      showError(result?.message ?? '删除失败', 'notes.delete')
       return
     }
     removeTabs(new Set([tabKeyForNote(note, scopeIdForNote(note))]))
@@ -2801,7 +2778,6 @@ function updateOnline(): void {
       :status="status"
       :server-version="serverVersion"
       :syncing="syncing"
-      :pending="pendingOutbox"
       :online="online"
       :sidebar-open="sidebarOpen"
       :cloud-view="sourceFilter === 'server' && !!session"
@@ -2816,7 +2792,6 @@ function updateOnline(): void {
       @login="openLogin"
       @logout="logout"
       @sync="refreshIndex(true)"
-      @retry="retryOutbox"
       @set-theme="setThemeMode"
       @set-width-mode="setEditorWidthMode"
       @open-logs="openLogs"
@@ -2846,7 +2821,6 @@ function updateOnline(): void {
             :folder-id="folderId"
             :keyword="keyword"
             :online="online"
-            :pending="pendingOutbox"
             @update:source-filter="setSourceFilter"
             @update:kind="setKind"
             @update:folder-id="selectFolder"
@@ -2860,7 +2834,6 @@ function updateOnline(): void {
             @delete-folder="deleteFolder"
             @remove-recent="removeRecent"
             @clear-recent="clearRecent"
-            @retry="retryOutbox"
             @login="openLogin"
             @close="sidebarOpen = false"
             @contextmenu="openListMenu"
@@ -2923,7 +2896,6 @@ function updateOnline(): void {
       :tab="activeTab"
       :session="session"
       :online="online"
-      :pending="pendingOutbox"
       :folder-label="activeTab?.note && !activeTab.note.localOnly ? '云端' : activeTab?.note ? folderPath(activeTab.note.folderId) : ''"
       :message="message"
       :error="error"

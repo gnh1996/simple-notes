@@ -105,7 +105,7 @@ func (s *Service) Create(name, target, parentID string) (*Result, error) {
 	})
 	resp, err := s.api.Do(api.Request{Method: http.MethodPost, Path: "/desktop/note-folders", Body: string(body)})
 	if err != nil {
-		return &Result{State: "offline", Message: "离线时不能新建文件夹，请恢复网络后重试"}, nil
+		return &Result{State: "offline", Message: "网络不可用，未能新建云端文件夹；请恢复网络后重试"}, nil
 	}
 	if resp.Status != http.StatusOK && resp.Status != http.StatusCreated {
 		return &Result{State: "error", Message: api.ErrorMessage(resp.Status, resp.Body)}, nil
@@ -196,27 +196,33 @@ func (s *Service) Rename(id, name string) (*Result, error) {
 			break
 		}
 	}
-	if err := s.db.SaveFolderLocal(scope.ScopeID, id, name, sort, parentID); err != nil {
-		return nil, err
-	}
 	payload, _ := json.Marshal(map[string]any{"name": name, "sort": sort})
 	resp, err := s.api.Do(api.Request{Method: http.MethodPut, Path: "/desktop/note-folders/" + id, Body: string(payload)})
 	if err != nil {
-		_ = s.db.Enqueue(scope.ScopeID, "folder", id, "rename", string(payload))
-		return &Result{State: "offline", Message: "已本地改名，联网后自动同步"}, nil
+		return &Result{State: "offline", Message: "网络不可用，未能重命名云端文件夹；请恢复网络后重试"}, nil
 	}
 	if resp.Status == http.StatusOK {
-		_ = s.db.MarkFolderSynced(scope.ScopeID, id)
+		var updated folderPayload
+		if err := json.Unmarshal([]byte(resp.Body), &updated); err != nil {
+			return nil, fmt.Errorf("解析响应: %w", err)
+		}
+		updated.ParentID = parentID
+		if err := s.db.UpsertRemoteFolder(scope.ScopeID, store.FolderRow{
+			ID: updated.ID, ParentID: updated.ParentID, Name: updated.Name, Sort: updated.Sort,
+			CreateTime: parseFolderTime(updated.CreateTime),
+			UpdatedAt:  parseFolderTime(updated.UpdateTime),
+		}); err != nil {
+			return nil, err
+		}
 		return &Result{State: "ok", Message: "已同步"}, nil
 	}
-	if resp.Status == http.StatusUnauthorized || resp.Status >= 500 {
-		_ = s.db.Enqueue(scope.ScopeID, "folder", id, "rename", string(payload))
-		return &Result{State: "offline", Message: "已本地改名，联网后自动同步"}, nil
+	if resp.Status == http.StatusUnauthorized {
+		return &Result{State: "error", Message: "登录已过期，请重新登录"}, nil
 	}
 	return &Result{State: "error", Message: api.ErrorMessage(resp.Status, resp.Body)}, nil
 }
 
-// Delete 删除：有子文件夹时拒绝；本地文件夹删除叶子时笔记落未分类，云端文件夹本地删除后推送。
+// Delete 删除：有子文件夹时拒绝；本地文件夹删除叶子时笔记落未分类，云端文件夹服务端确认后删本地镜像。
 func (s *Service) Delete(id string) (*Result, error) {
 	if _, isLocal, err := s.db.GetFolder(localScopeID, id); err != nil {
 		return nil, err
@@ -248,20 +254,18 @@ func (s *Service) Delete(id string) (*Result, error) {
 	if hasChildren {
 		return &Result{State: "error", Message: "请先删除子文件夹"}, nil
 	}
-	if err := s.db.DeleteFolderLocal(scope.ScopeID, id); err != nil {
-		return nil, err
-	}
 	resp, err := s.api.Do(api.Request{Method: http.MethodDelete, Path: "/desktop/note-folders/" + id})
 	if err != nil {
-		_ = s.db.Enqueue(scope.ScopeID, "folder", id, "delete", "")
-		return &Result{State: "offline", Message: "已本地删除，联网后自动同步"}, nil
+		return &Result{State: "offline", Message: "网络不可用，未能删除云端文件夹；请恢复网络后重试"}, nil
 	}
 	if resp.Status == http.StatusNoContent || resp.Status == http.StatusNotFound {
+		if err := s.db.DeleteFolderLocal(scope.ScopeID, id); err != nil {
+			return nil, err
+		}
 		return &Result{State: "ok", Message: "已删除"}, nil
 	}
-	if resp.Status == http.StatusUnauthorized || resp.Status >= 500 {
-		_ = s.db.Enqueue(scope.ScopeID, "folder", id, "delete", "")
-		return &Result{State: "offline", Message: "已本地删除，联网后自动同步"}, nil
+	if resp.Status == http.StatusUnauthorized {
+		return &Result{State: "error", Message: "登录已过期，请重新登录"}, nil
 	}
 	return &Result{State: "error", Message: api.ErrorMessage(resp.Status, resp.Body)}, nil
 }

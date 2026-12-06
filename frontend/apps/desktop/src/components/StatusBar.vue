@@ -7,7 +7,6 @@ const props = defineProps<{
   tab: DocumentTab | null
   session: Session | null
   online: boolean
-  pending: number
   folderLabel: string
   message: string
   error: string
@@ -79,7 +78,6 @@ const details = computed(() => {
       {{ saveLabel }}
     </span>
     <span v-if="tab" class="hidden sm:inline">{{ wordCount }} 字</span>
-    <span v-if="pending" class="text-amber-400">待同步 {{ pending }}</span>
     <span v-if="message" class="truncate text-emerald-400" :title="message">{{ message }}</span>
     <span v-if="error" class="flex min-w-0 items-center gap-1 text-red-400">
       <span class="truncate" :title="error">{{ error }}</span>

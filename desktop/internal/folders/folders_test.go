@@ -153,3 +153,84 @@ func TestCreateCloudFolderKeepsOtherMirrorFolders(t *testing.T) {
 		t.Fatalf("新建文件夹应写入服务端创建时间: %+v", created.Folder)
 	}
 }
+
+func TestRenameCloudFolderFollowsServer(t *testing.T) {
+	_, db := openTestFolders(t)
+	scope := store.Scope{ScopeID: "srv:s", ServerURL: "http://s", UserID: "u", Username: "u"}
+	if err := db.SaveScope(scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetToken("token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertRemoteFolders(scope.ScopeID, []store.FolderRow{
+		{ID: "f1", Name: "旧名", CreateTime: 100},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/desktop/note-folders/f1" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"f1","parentId":null,"name":"新名","sort":0,` +
+			`"createTime":"2026-12-02T12:00:00Z","updateTime":"2026-12-03T12:00:00Z"}`))
+	}))
+	defer server.Close()
+
+	svc := New(db, api.New(db, server.URL))
+	result, err := svc.Rename("f1", "新名")
+	if err != nil || result == nil || result.State != "ok" {
+		t.Fatalf("rename = %+v, err=%v", result, err)
+	}
+	got, ok, err := db.GetFolder(scope.ScopeID, "f1")
+	if err != nil || !ok || got.Name != "新名" || got.CreateTime != 100 {
+		t.Fatalf("镜像应跟随服务端并保留 create_time: %+v ok=%v err=%v", got, ok, err)
+	}
+}
+
+func TestRenameCloudFolderFailureLeavesMirror(t *testing.T) {
+	svc, db := openTestFolders(t)
+	scope := store.Scope{ScopeID: "srv:s", ServerURL: "http://s", UserID: "u", Username: "u"}
+	if err := db.SaveScope(scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetToken("token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertRemoteFolders(scope.ScopeID, []store.FolderRow{{ID: "f1", Name: "旧名"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.Rename("f1", "新名")
+	if err != nil || result == nil || result.State != "offline" || result.Message == "" {
+		t.Fatalf("rename = %+v, err=%v", result, err)
+	}
+	got, _, _ := db.GetFolder(scope.ScopeID, "f1")
+	if got.Name != "旧名" {
+		t.Fatalf("改名失败不应改本地镜像: %+v", got)
+	}
+}
+
+func TestDeleteCloudFolderFailureLeavesMirror(t *testing.T) {
+	svc, db := openTestFolders(t)
+	scope := store.Scope{ScopeID: "srv:s", ServerURL: "http://s", UserID: "u", Username: "u"}
+	if err := db.SaveScope(scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetToken("token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertRemoteFolders(scope.ScopeID, []store.FolderRow{{ID: "f1", Name: "待删"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.Delete("f1")
+	if err != nil || result == nil || result.State != "offline" || result.Message == "" {
+		t.Fatalf("delete = %+v, err=%v", result, err)
+	}
+	if _, ok, _ := db.GetFolder(scope.ScopeID, "f1"); !ok {
+		t.Fatal("删除失败不应移除本地镜像")
+	}
+}

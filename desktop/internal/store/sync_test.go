@@ -110,68 +110,59 @@ func TestRemoteDeleteKeepsLocalDirtyRow(t *testing.T) {
 	}
 }
 
-func TestOutboxLifecycle(t *testing.T) {
-	db := openTestStore(t)
-	if err := db.Enqueue("s", "note", "n1", "delete", `{"kind":"NOTE"}`); err != nil {
-		t.Fatal(err)
-	}
-	items, err := db.PendingOutbox("s")
-	if err != nil || len(items) != 1 {
-		t.Fatalf("pending: %v %v", items, err)
-	}
-	if err := db.BumpOutbox("s", "note", "n1"); err != nil {
-		t.Fatal(err)
-	}
-	items, _ = db.PendingOutbox("s")
-	if items[0].RetryCount != 1 || items[0].NextRetryAt == 0 {
-		t.Fatalf("退避未生效: %+v", items[0])
-	}
-	if err := db.RemoveOutbox("s", "note", "n1", "delete"); err != nil {
-		t.Fatal(err)
-	}
-	items, _ = db.PendingOutbox("s")
-	if len(items) != 0 {
-		t.Fatalf("outbox 未清空: %+v", items)
-	}
-}
-
-func TestRemoveOutboxKeepsNewerOp(t *testing.T) {
-	db := openTestStore(t)
-	if err := db.Enqueue("s", "note", "n1", "create", `{}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Enqueue("s", "note", "n1", "update", `{}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.RemoveOutbox("s", "note", "n1", "create"); err != nil {
-		t.Fatal(err)
-	}
-	items, _ := db.PendingOutbox("s")
-	if len(items) != 1 || items[0].Op != "update" {
-		t.Fatalf("create 成功后不应删掉新入队的 update: %+v", items)
-	}
-	if err := db.RemoveOutbox("s", "note", "n1", "update"); err != nil {
-		t.Fatal(err)
-	}
-	items, _ = db.PendingOutbox("s")
-	if len(items) != 0 {
-		t.Fatalf("update 应被删除: %+v", items)
-	}
-}
-
-func TestUpsertRemoteFoldersPreservesDirty(t *testing.T) {
+func TestUpsertRemoteFoldersReplacesMirror(t *testing.T) {
 	db := openTestStore(t)
 	scope := Scope{ScopeID: "s", ServerURL: "http://x/api", UserID: "u", Username: "u"}
 	if err := db.SaveScope(scope); err != nil {
 		t.Fatal(err)
 	}
-	_ = db.SaveFolderLocal(scope.ScopeID, "f1", "本地改名", 0, "")
-	if err := db.UpsertRemoteFolders(scope.ScopeID, []FolderRow{{ID: "f1", Name: "服务端名"}}); err != nil {
+	if err := db.UpsertRemoteFolder(scope.ScopeID, FolderRow{ID: "f1", Name: "旧名", CreateTime: 100}); err != nil {
+		t.Fatal(err)
+	}
+	// 改名是云端命令：服务端是唯一权威，镜像直接跟随服务端，create_time 保留首次值。
+	if err := db.UpsertRemoteFolders(scope.ScopeID, []FolderRow{{ID: "f1", Name: "新名", CreateTime: 999}}); err != nil {
 		t.Fatal(err)
 	}
 	folders, _ := db.ListFolders(scope.ScopeID)
-	if len(folders) != 1 || folders[0].Name != "本地改名" {
-		t.Fatalf("dirty 文件夹不应被覆盖: %+v", folders)
+	if len(folders) != 1 || folders[0].Name != "新名" || folders[0].CreateTime != 100 {
+		t.Fatalf("镜像应跟随服务端且保留首次 create_time: %+v", folders)
+	}
+	// 服务端已删除的文件夹从镜像移除。
+	if err := db.UpsertRemoteFolders(scope.ScopeID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if folders, _ := db.ListFolders(scope.ScopeID); len(folders) != 0 {
+		t.Fatalf("服务端已删除的文件夹应移除: %+v", folders)
+	}
+}
+
+func TestApplyRemoteNotesKeepsDirtyFields(t *testing.T) {
+	db := openTestStore(t)
+	scope := Scope{ScopeID: "s", ServerURL: "http://x/api", UserID: "u", Username: "u"}
+	if err := db.SaveScope(scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyRemoteNotes(scope.ScopeID, []RemoteNote{
+		{ID: "n1", Kind: "NOTE", Title: "远端标题", Version: 1, UpdatedAt: 100},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟一次推送失败的本地编辑：dirty=1，标题 / 置顶已改。
+	if _, err := db.db.Exec(`UPDATE note_local SET title = '本地标题', pinned = 1, dirty = 1
+		WHERE scope_id = ? AND id = 'n1'`, scope.ScopeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyRemoteNotes(scope.ScopeID, []RemoteNote{
+		{ID: "n1", Kind: "NOTE", Title: "远端又改", Version: 2, UpdatedAt: 200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := db.GetNote(scope.ScopeID, "n1")
+	if got.Title != "本地标题" || !got.Pinned {
+		t.Fatalf("dirty 行不应被 manifest 覆盖: %+v", got)
+	}
+	if got.RemoteVersion != 2 {
+		t.Fatalf("remote_version 应跟随 manifest: %+v", got)
 	}
 }
 

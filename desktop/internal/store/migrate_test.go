@@ -150,11 +150,14 @@ func TestMigrateFreshDatabase(t *testing.T) {
 
 	for _, table := range []string{
 		"app_kv", "auth_session", "sync_scope", "note_local",
-		"folder_local", "outbox", "recent_file", "ui_state",
+		"folder_local", "recent_file", "ui_state",
 	} {
 		if !hasTable(t, db.db, table) {
 			t.Errorf("缺少表 %s", table)
 		}
+	}
+	if hasTable(t, db.db, "outbox") {
+		t.Errorf("outbox 表应已被 0006 删除")
 	}
 
 	if _, err := os.Stat(path + ".bak.v0"); !errors.Is(err, os.ErrNotExist) {
@@ -268,7 +271,7 @@ func TestMigrateFolderTree(t *testing.T) {
 	defer db.Close()
 
 	version, err := db.userVersion()
-	if err != nil || version != 5 {
+	if err != nil || version != 6 {
 		t.Fatalf("user_version = %d, err=%v", version, err)
 	}
 	note, found, err := db.GetNote("local", "n1")

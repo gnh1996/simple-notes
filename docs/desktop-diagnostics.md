@@ -2,7 +2,7 @@
 
 > **状态：v1 已实现（2026-11-04，Windows）**
 > 范围：桌面端（Go + Wails + `frontend/apps/desktop`）运行期错误分类、用户可见提示、诊断详情、落盘日志与日志入口
-> 关联：`docs/desktop-layout.md` §7.2（状态栏）、`docs/desktop-sync.md`（离线 / outbox）、`docs/desktop-local-schema.md`（迁移失败）
+> 关联：`docs/desktop-layout.md` §7.2（状态栏）、`docs/desktop-sync.md`（在线与离线边界）、`docs/desktop-local-schema.md`（迁移失败）
 > 非目标：崩溃上报服务、远程日志、应用内日志查看器、前端持久化日志、性能指标采集
 
 ## 0. 决策摘要
@@ -11,7 +11,7 @@
 | --- | --- |
 | 用户可见错误 | 只展示**可行动的短句**；不展示绑定层原文、URL、`dial tcp` / `connectex` 等平台细节 |
 | 网络失败 | **不进入红色错误区**；只更新“离线”状态与同步入口，符合 `desktop-layout.md` §5.1 / §7.2 |
-| 用户主动创建失败 | 云端新建 / 纳入云端 / 同步到云端：**直接显示红色错误**；网络失败同时置离线；不创建 / 不打开云端标签 |
+| 用户主动的云端命令失败 | 云端新建 / 删除 / 文件夹新建·改名·删除 / 纳入云端 / 同步到云端：**直接显示红色错误**；网络失败同时置离线；失败不改本地、不打开云端标签 |
 | 错误详情 | 状态栏“详情”打开弹层，显示完整错误链；可复制详情 / 诊断信息、打开日志目录 |
 | 日志落盘 | Go 侧统一写结构化 JSON 行日志，前端经 binding 写入**同一个文件** |
 | 日志位置 | 用户缓存目录：`<UserCacheDir>/simple-notes/logs/desktop.log`（Windows 为 `%LocalAppData%\simple-notes\logs\desktop.log`） |
@@ -61,7 +61,7 @@ dial tcp 127.0.0.1:8080: connectex: No connection could be made because the targ
 
 同步失败走 `reportSyncError()`：`offline` 只改状态；其它类别进入状态栏错误区，并保留“同步失败”作为弱提示。
 
-> 例外：**用户主动创建**（云端新建 / 纳入云端 / 同步到云端）失败属于可行动失败，即使判定为 `offline` 也必须显示红色错误（短句 + 置离线），不能静默；创建失败不落本地、不打开云端标签。
+> 例外：**用户主动的云端命令**（云端新建 / 删除 / 文件夹写 / 纳入云端 / 同步到云端）失败属于可行动失败，即使判定为 `offline` 也必须显示红色错误（短句 + 置离线），不能静默；失败不改本地、不打开云端标签。
 
 ## 4. 状态栏与详情弹层
 
@@ -69,7 +69,7 @@ dial tcp 127.0.0.1:8080: connectex: No connection could be made because the targ
 
 - 左：活动标签保存状态、字数、待同步、成功提示（绿，4s）、错误（红，短句 + “详情”）。
 - 右：来源细节、在线 / 离线、账号。
-- 网络失败不写 `error`，只置 `online = false`（用户主动创建失败除外，见 §3 例外）。
+- 网络失败不写 `error`，只置 `online = false`（用户主动的云端命令失败除外，见 §3 例外）。
 - `syncError` 只作为非网络同步失败的弱提示，不再承载原始异常。
 
 ### 4.2 错误详情弹层
@@ -139,7 +139,7 @@ dial tcp 127.0.0.1:8080: connectex: No connection could be made because the targ
 | `notes.*` | 前端 | 打开、新建、保存、删除、导入、导出、冲突处理 |
 | `folders.*` | 前端 | 文件夹增删改查 |
 | `files.*` | 前端 | 打开、保存、另存、最近文件 |
-| `sync.refresh` / `sync.flush` | 前端 | 索引同步 / outbox 重试 |
+| `sync.refresh` | 前端 | 索引同步 |
 | `ui.vue` / `ui.window` / `ui.promise` | 前端 | Vue 组件、脚本、未处理 Promise 兜底 |
 | `logs.open` / `logs.diagnostics` | 前端 | 诊断入口自身失败 |
 

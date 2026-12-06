@@ -274,9 +274,6 @@ func TestCreateServerOnlineWritesSyncedRow(t *testing.T) {
 	if row.Dirty || row.RemoteVersion != 5 || row.ContentLoaded != true {
 		t.Fatalf("本地行状态错误: %+v", row)
 	}
-	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
-		t.Fatalf("纯在线创建不应入 outbox: %+v", pending)
-	}
 }
 
 func TestCreateServerFailureLeavesNoRow(t *testing.T) {
@@ -303,9 +300,6 @@ func TestCreateServerFailureLeavesNoRow(t *testing.T) {
 	if _, found, _ := db.GetNote("srv:s", postedID); found {
 		t.Fatal("失败后不应写入服务端 scope")
 	}
-	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
-		t.Fatalf("确定性失败不应入 outbox: %+v", pending)
-	}
 }
 
 func TestCreateServerOfflineLeavesNoRow(t *testing.T) {
@@ -318,9 +312,6 @@ func TestCreateServerOfflineLeavesNoRow(t *testing.T) {
 	}
 	if result == nil || result.State != "offline" || result.Note != nil {
 		t.Fatalf("result = %+v", result)
-	}
-	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
-		t.Fatalf("纯在线创建失败不应入 outbox: %+v", pending)
 	}
 }
 
@@ -355,9 +346,6 @@ func TestImportFileServerOnlineWritesSyncedRow(t *testing.T) {
 	if err != nil || !found || row.Dirty || row.RemoteVersion != 2 {
 		t.Fatalf("云端导入行错误: found=%v row=%+v err=%v", found, row, err)
 	}
-	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
-		t.Fatalf("纯在线导入不应入 outbox: %+v", pending)
-	}
 }
 
 func TestImportFileServerFailureLeavesNoRow(t *testing.T) {
@@ -383,9 +371,6 @@ func TestImportFileServerFailureLeavesNoRow(t *testing.T) {
 	}
 	if _, found, _ := db.GetNote("srv:s", postedID); found {
 		t.Fatal("失败后不应写入服务端 scope")
-	}
-	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
-		t.Fatalf("确定性失败不应入 outbox: %+v", pending)
 	}
 }
 
@@ -629,5 +614,65 @@ func TestPromoteLocalKeepsLocalRefsOnRejection(t *testing.T) {
 	}
 	if local.Content != original {
 		t.Fatalf("失败后本地缓存应保持本地引用，实际: %q", local.Content)
+	}
+}
+
+func TestDeleteOnlineMarksTombstone(t *testing.T) {
+	db := openPromoteStore(t)
+	var request string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request = r.Method + " " + r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	svc := New(db, api.New(db, server.URL))
+	if err := db.UpsertNoteFromServer("srv:s", store.NoteRow{
+		ID: "n1", Kind: "NOTE", Title: "t", Content: "c", ContentLoaded: true,
+	}, "[]", "h"); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.Delete("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "deleted" {
+		t.Fatalf("result = %+v", result)
+	}
+	if request != "DELETE /desktop/notes/n1" {
+		t.Fatalf("request = %q", request)
+	}
+	row, found, err := db.GetNote("srv:s", "n1")
+	if err != nil || !found {
+		t.Fatalf("row: found=%v err=%v", found, err)
+	}
+	if !row.Deleted || row.Dirty || !row.RemoteDeleted {
+		t.Fatalf("服务端成功后应打墓碑: %+v", row)
+	}
+}
+
+func TestDeleteOfflineLeavesNoteIntact(t *testing.T) {
+	db := openPromoteStore(t)
+	svc := New(db, api.New(db, "http://127.0.0.1:1"))
+	if err := db.UpsertNoteFromServer("srv:s", store.NoteRow{
+		ID: "n1", Kind: "NOTE", Title: "t", Content: "c", ContentLoaded: true,
+	}, "[]", "h"); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.Delete("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "offline" || result.Message == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	row, found, err := db.GetNote("srv:s", "n1")
+	if err != nil || !found {
+		t.Fatalf("row: found=%v err=%v", found, err)
+	}
+	if row.Deleted || row.Dirty {
+		t.Fatalf("删除失败不应改本地: %+v", row)
 	}
 }

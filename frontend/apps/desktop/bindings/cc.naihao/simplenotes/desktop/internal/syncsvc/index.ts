@@ -7,6 +7,5 @@ export {
 };
 
 export type {
-    FlushResult,
     Result
 } from "./models.js";

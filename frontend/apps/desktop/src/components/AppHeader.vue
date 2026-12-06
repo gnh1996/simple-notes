@@ -11,7 +11,6 @@ const props = defineProps<{
   /** 服务端版本；空串表示未知。 */
   serverVersion: string
   syncing: boolean
-  pending: number
   online: boolean
   sidebarOpen: boolean
   /** 当前资料库是否在云端页签（决定「新建」的默认目标）。 */
@@ -31,7 +30,6 @@ const emit = defineEmits<{
   login: []
   logout: []
   sync: []
-  retry: []
   'set-theme': [value: ThemeMode]
   'set-width-mode': [value: 'limited' | 'full']
   'open-logs': []
@@ -156,8 +154,7 @@ function createOverride(): void {
         @click="syncMenu = !syncMenu; newMenu = false; accountMenu = false"
       >
         <span :class="syncing ? 'inline-block animate-spin' : ''">⟳</span>
-        <span v-if="pending" class="rounded bg-amber-500/15 px-1 text-[10px] text-amber-400">{{ pending }}</span>
-        <span v-else-if="!online" class="h-1.5 w-1.5 rounded-full bg-amber-400" />
+        <span v-if="!online" class="h-1.5 w-1.5 rounded-full bg-amber-400" />
       </button>
       <div v-if="syncMenu" class="fixed inset-0 z-30" @click="syncMenu = false" />
       <div
@@ -175,14 +172,6 @@ function createOverride(): void {
           @click="closeMenus(); emit('sync')"
         >
           同步索引
-        </button>
-        <button
-          v-if="session && pending"
-          class="w-full rounded px-2 py-1.5 text-left text-amber-400 hover:bg-app-bg"
-          type="button"
-          @click="closeMenus(); emit('retry')"
-        >
-          重试待同步 {{ pending }} 项
         </button>
         <button
           v-if="!session"

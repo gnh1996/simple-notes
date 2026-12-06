@@ -26,7 +26,7 @@ export function Create(input: $models.CreateInput): $CancellablePromise<$models.
 }
 
 /**
- * Delete 本地删除：墓碑 + 立即推送；失败写入 outbox 等待重试。
+ * Delete 删除：云端笔记是纯在线命令，服务端成功后才打本地墓碑。
  */
 export function Delete(id: string): $CancellablePromise<$models.DeleteResult | null> {
     return $Call.ByID(4203056064, id);

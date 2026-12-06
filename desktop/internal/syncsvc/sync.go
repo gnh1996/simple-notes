@@ -4,10 +4,8 @@
 package syncsvc
 
 import (
-	"encoding/json"
 	"errors"
 	"net/url"
-	"strings"
 	"time"
 
 	"cc.naihao/simplenotes/desktop/internal/api"
@@ -26,13 +24,6 @@ type Result struct {
 	Posts    int   `json:"posts"`
 	Folders  int   `json:"folders"`
 	SyncedAt int64 `json:"syncedAt"`
-	Pending  int   `json:"pending"`
-}
-
-// FlushResult 是 outbox 重放结果。
-type FlushResult struct {
-	Replayed int `json:"replayed"`
-	Pending  int `json:"pending"`
 }
 
 // New 创建同步服务。
@@ -67,7 +58,7 @@ type folderItem struct {
 	UpdateTime string `json:"updateTime"`
 }
 
-// Refresh 先重放 outbox，再拉取随手记 / 文章 / 文件夹索引，返回统计。
+// Refresh 拉取随手记 / 文章 / 文件夹索引，返回统计。
 func (s *Service) Refresh() (*Result, error) {
 	scope, ok, err := s.db.ActiveScope()
 	if err != nil {
@@ -76,9 +67,6 @@ func (s *Service) Refresh() (*Result, error) {
 	if !ok {
 		return nil, errors.New("请先登录")
 	}
-
-	// 先推本地待办，避免把「本地删除」又当作远端变更拉回来。
-	_, _ = s.Flush()
 
 	notes, err := s.pull(scope.ScopeID, "notes")
 	if err != nil {
@@ -108,221 +96,12 @@ func (s *Service) Refresh() (*Result, error) {
 		return nil, err
 	}
 
-	pending, _ := s.db.PendingOutbox(scope.ScopeID)
 	return &Result{
 		Notes:    notes,
 		Posts:    posts,
 		Folders:  len(rows),
 		SyncedAt: time.Now().UnixMilli(),
-		Pending:  len(pending),
 	}, nil
-}
-
-// Pending 返回 outbox 待重试数量（不做重放）。
-func (s *Service) Pending() (int, error) {
-	scope, ok, err := s.db.ActiveScope()
-	if err != nil || !ok {
-		return 0, err
-	}
-	items, err := s.db.PendingOutbox(scope.ScopeID)
-	if err != nil {
-		return 0, err
-	}
-	return len(items), nil
-}
-
-// Flush 重放 outbox：按实体分发，成功即移除，失败按指数退避重试。
-func (s *Service) Flush() (*FlushResult, error) {
-	scope, ok, err := s.db.ActiveScope()
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, errors.New("请先登录")
-	}
-	items, err := s.db.PendingOutbox(scope.ScopeID)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UnixMilli()
-	replayed := 0
-	for _, item := range items {
-		if item.NextRetryAt > now {
-			continue
-		}
-		if s.replay(scope.ScopeID, item) {
-			_ = s.db.RemoveOutbox(scope.ScopeID, item.Entity, item.ID, item.Op)
-			replayed++
-		} else {
-			_ = s.db.BumpOutbox(scope.ScopeID, item.Entity, item.ID)
-		}
-	}
-	pending, _ := s.db.PendingOutbox(scope.ScopeID)
-	return &FlushResult{Replayed: replayed, Pending: len(pending)}, nil
-}
-
-func (s *Service) replayCreate(scopeID string, item store.OutboxItem) bool {
-	var payload struct {
-		Kind string         `json:"kind"`
-		Body map[string]any `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || payload.Body == nil {
-		return false
-	}
-	path := "/desktop/notes"
-	if payload.Kind == "POST" {
-		path = "/desktop/posts"
-	}
-	body, _ := json.Marshal(payload.Body)
-	resp, err := s.api.Do(api.Request{Method: "POST", Path: path, Body: string(body)})
-	if err != nil {
-		return false
-	}
-	if resp.Status == 200 || resp.Status == 201 {
-		var detail struct {
-			Version int64 `json:"version"`
-		}
-		_ = json.Unmarshal([]byte(resp.Body), &detail)
-		_ = s.db.MarkNoteCreateSynced(scopeID, item.ID, detail.Version)
-		s.enqueueUpdateIfDiverged(scopeID, item.ID, payload.Kind, detail.Version, payload.Body)
-		return true
-	}
-	if resp.Status == 409 {
-		// 上一次实际已成功但没收到响应：按已存在处理。
-		detailPath := "/desktop/notes/" + item.ID
-		if payload.Kind == "POST" {
-			detailPath = "/desktop/posts/" + item.ID
-		}
-		var detail struct {
-			Version int64 `json:"version"`
-		}
-		if err := s.api.Get(detailPath, &detail); err == nil {
-			_ = s.db.MarkNoteCreateSynced(scopeID, item.ID, detail.Version)
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Service) enqueueUpdateIfDiverged(scopeID, id, kind string, version int64, sent map[string]any) {
-	row, found, err := s.db.GetNote(scopeID, id)
-	if err != nil || !found {
-		return
-	}
-	sentTitle, _ := sent["title"].(string)
-	sentContent, _ := sent["content"].(string)
-	sentFolder := folderFromPayload(sent["folderId"])
-	if strings.TrimSpace(row.Title) == strings.TrimSpace(sentTitle) &&
-		row.Content == sentContent &&
-		(kind != "NOTE" || sentFolder == row.FolderID) {
-		return
-	}
-	body := map[string]any{
-		"version": version,
-		"title":   row.Title,
-		"content": row.Content,
-		"tags":    row.Tags,
-		"pinned":  row.Pinned,
-	}
-	// 只有随手记有文件夹语义；空值也要显式发送 null，否则服务端会保留旧文件夹。
-	if kind == "NOTE" {
-		body["folderId"] = nullableFolder(row.FolderID)
-	}
-	payload, _ := json.Marshal(map[string]any{"kind": kind, "body": body})
-	_ = s.db.Enqueue(scopeID, "note", id, "update", string(payload))
-}
-
-// folderFromPayload 兼容 outbox 里两种形态：map（create 入队）与 JSON 解码后的 string/nil。
-func folderFromPayload(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case *string:
-		if typed != nil {
-			return *typed
-		}
-	}
-	return ""
-}
-
-func nullableFolder(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
-}
-
-func (s *Service) replayUpdate(scopeID string, item store.OutboxItem) bool {
-	var payload struct {
-		Kind string         `json:"kind"`
-		Body map[string]any `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || payload.Body == nil {
-		return false
-	}
-	path := "/desktop/notes/" + item.ID
-	if payload.Kind == "POST" {
-		path = "/desktop/posts/" + item.ID
-	}
-	body, _ := json.Marshal(payload.Body)
-	resp, err := s.api.Do(api.Request{Method: "PUT", Path: path, Body: string(body)})
-	if err != nil {
-		return false
-	}
-	if resp.Status == 200 {
-		var detail struct {
-			Version int64 `json:"version"`
-		}
-		_ = json.Unmarshal([]byte(resp.Body), &detail)
-		_ = s.db.MarkNoteCreateSynced(scopeID, item.ID, detail.Version)
-		return true
-	}
-	return false
-}
-
-func (s *Service) replay(scopeID string, item store.OutboxItem) bool {
-	switch item.Entity {
-	case "note":
-		switch item.Op {
-		case "create":
-			return s.replayCreate(scopeID, item)
-		case "update":
-			return s.replayUpdate(scopeID, item)
-		}
-		var meta struct {
-			Kind string `json:"kind"`
-		}
-		_ = json.Unmarshal([]byte(item.Payload), &meta)
-		path := "/desktop/notes/" + item.ID
-		if meta.Kind == "POST" {
-			path = "/desktop/posts/" + item.ID
-		}
-		resp, err := s.api.Do(api.Request{Method: "DELETE", Path: path})
-		if err != nil {
-			return false
-		}
-		if resp.Status == 204 || resp.Status == 404 {
-			_ = s.db.MarkNoteDeleteSynced(scopeID, item.ID)
-			return true
-		}
-		return false
-	case "folder":
-		path := "/desktop/note-folders/" + item.ID
-		if item.Op == "delete" {
-			resp, err := s.api.Do(api.Request{Method: "DELETE", Path: path})
-			return err == nil && (resp.Status == 204 || resp.Status == 404)
-		}
-		resp, err := s.api.Do(api.Request{Method: "PUT", Path: path, Body: item.Payload})
-		if err != nil {
-			return false
-		}
-		if resp.Status == 200 {
-			_ = s.db.MarkFolderSynced(scopeID, item.ID)
-			return true
-		}
-		return false
-	}
-	return true
 }
 
 func (s *Service) pull(scopeID, kind string) (int, error) {

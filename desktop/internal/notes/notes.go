@@ -813,7 +813,7 @@ func (s *Service) PromoteLocal(id, folderID string) (*SaveResult, error) {
 	return &SaveResult{State: "synced", Note: &row, Message: "已同步到云端"}, nil
 }
 
-// Delete 本地删除：墓碑 + 立即推送；失败写入 outbox 等待重试。
+// Delete 删除：云端笔记是纯在线命令，服务端成功后才打本地墓碑。
 func (s *Service) Delete(id string) (*DeleteResult, error) {
 	scopeID, row, found, err := s.db.GetNoteAny(id)
 	if err != nil {
@@ -829,9 +829,6 @@ func (s *Service) Delete(id string) (*DeleteResult, error) {
 		}
 		return &DeleteResult{State: "deleted", Message: "本地笔记已删除"}, nil
 	}
-	if err := s.db.MarkNoteDeletedLocal(scopeID, id); err != nil {
-		return nil, err
-	}
 
 	path := "/desktop/notes/" + id
 	if row.Kind == "POST" {
@@ -839,20 +836,19 @@ func (s *Service) Delete(id string) (*DeleteResult, error) {
 	}
 	resp, err := s.api.Do(api.Request{Method: http.MethodDelete, Path: path})
 	if err != nil {
-		payload, _ := json.Marshal(map[string]string{"kind": row.Kind})
-		_ = s.db.Enqueue(scopeID, "note", id, "delete", string(payload))
-		return &DeleteResult{State: "offline", Message: "已本地删除，联网后自动同步"}, nil
+		return &DeleteResult{State: "offline", Message: "网络不可用，未能删除云端笔记；请恢复网络后重试"}, nil
 	}
-	if resp.Status == http.StatusNoContent || resp.Status == http.StatusNotFound {
-		_ = s.db.MarkNoteDeleteSynced(scopeID, id)
+	switch {
+	case resp.Status == http.StatusNoContent || resp.Status == http.StatusNotFound:
+		if err := s.db.MarkNoteDeleteSynced(scopeID, id); err != nil {
+			return nil, err
+		}
 		return &DeleteResult{State: "deleted", Message: "已删除"}, nil
+	case resp.Status == http.StatusUnauthorized:
+		return &DeleteResult{State: "error", Message: "登录已过期，请重新登录"}, nil
+	default:
+		return &DeleteResult{State: "error", Message: api.ErrorMessage(resp.Status, resp.Body)}, nil
 	}
-	if resp.Status == http.StatusUnauthorized || resp.Status >= 500 {
-		payload, _ := json.Marshal(map[string]string{"kind": row.Kind})
-		_ = s.db.Enqueue(scopeID, "note", id, "delete", string(payload))
-		return &DeleteResult{State: "offline", Message: "已本地删除，联网后自动同步"}, nil
-	}
-	return &DeleteResult{State: "error", Message: api.ErrorMessage(resp.Status, resp.Body)}, nil
 }
 
 // ResolveDelete 处理「服务端已删除 + 本地有修改」：local = 保留为纯本地副本，remote = 放弃本地。

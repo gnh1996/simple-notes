@@ -33,6 +33,7 @@ var migrations = []migration{
 	{version: 3, name: "local_media", file: "0003_local_media.sql"},
 	{version: 4, name: "local_folder_names", file: "0004_local_folder_names.sql"},
 	{version: 5, name: "folder_tree", file: "0005_folder_tree.sql"},
+	{version: 6, name: "drop_outbox", file: "0006_drop_outbox.sql"},
 }
 
 //go:embed migrations/*.sql

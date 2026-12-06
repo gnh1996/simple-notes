@@ -27,7 +27,7 @@ export function Create(name: string, target: string, parentID: string): $Cancell
 }
 
 /**
- * Delete 删除：有子文件夹时拒绝；本地文件夹删除叶子时笔记落未分类，云端文件夹本地删除后推送。
+ * Delete 删除：有子文件夹时拒绝；本地文件夹删除叶子时笔记落未分类，云端文件夹服务端确认后删本地镜像。
  */
 export function Delete(id: string): $CancellablePromise<$models.Result | null> {
     return $Call.ByID(4161900896, id);

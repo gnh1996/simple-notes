@@ -15,21 +15,7 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * Flush 重放 outbox：按实体分发，成功即移除，失败按指数退避重试。
- */
-export function Flush(): $CancellablePromise<$models.FlushResult | null> {
-    return $Call.ByID(1308039025);
-}
-
-/**
- * Pending 返回 outbox 待重试数量（不做重放）。
- */
-export function Pending(): $CancellablePromise<number> {
-    return $Call.ByID(1110180576);
-}
-
-/**
- * Refresh 先重放 outbox，再拉取随手记 / 文章 / 文件夹索引，返回统计。
+ * Refresh 拉取随手记 / 文章 / 文件夹索引，返回统计。
  */
 export function Refresh(): $CancellablePromise<$models.Result | null> {
     return $Call.ByID(1944969752);

@@ -22,7 +22,6 @@ const emit = defineEmits<{
   'delete-folder': [folder: FolderNode]
   'remove-recent': [path: string]
   'clear-recent': []
-  retry: []
   login: []
   close: []
   contextmenu: [item: LibraryItem, event: MouseEvent]
@@ -39,7 +38,6 @@ const props = defineProps<{
   folderId: string
   keyword: string
   online: boolean
-  pending: number
 }>()
 
 const creatingFolder = ref(false)
@@ -497,15 +495,7 @@ function formatTime(value: number): string {
           >
             清空最近记录
           </button>
-          <button
-            v-if="session && pending"
-            class="text-amber-400 hover:text-amber-300"
-            type="button"
-            @click="emit('retry')"
-          >
-            待同步 {{ pending }} 项 · 重试
-          </button>
-          <button v-else-if="!session" class="text-brand-400 hover:text-brand-300" type="button" @click="emit('login')">
+          <button v-if="!session" class="text-brand-400 hover:text-brand-300" type="button" @click="emit('login')">
             本地模式 · 登录以同步
           </button>
           <span v-else>已连接 · 所有更改自动保存在本地</span>

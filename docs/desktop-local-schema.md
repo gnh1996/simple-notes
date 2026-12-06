@@ -365,7 +365,6 @@ func (s *Store) backupBeforeMigrate(from int) error {
 | `note_local` | 文档缺 `remote_deleted`、`base_hash`、`synced_at`；`remote_version` / `base_version` 文档可空、代码 `NOT NULL DEFAULT 0`；索引名不一致（文档 `idx_note_local_scope_updated` + `idx_note_local_dirty`，代码 `idx_note_local_list`） |
 | `folder_local` | 文档有 `deleted` 列，代码**物理删除、无此列**；文档缺 `create_time` |
 | `sync_scope` | 文档缺 `nickname`；文档 `server_url` / `user_id` / `username` 可空、代码 `NOT NULL` |
-| `outbox` | 一致 |
 
 漂移本身不致命，但会让「设计文档 → 迁移脚本」的转换失去依据。S1 落地时同步更新 §4。
 
@@ -373,7 +372,7 @@ func (s *Store) backupBeforeMigrate(from int) error {
 
 ### 7.1 迁移清单
 
-**`0001_init.sql`**：当前代码的全部建表语句（`app_kv`、`auth_session`、`sync_scope`、`note_local`、`folder_local`、`outbox`、`recent_file`、`ui_state` + 索引），全部 `IF NOT EXISTS`。
+**`0001_init.sql`**：当前代码的全部建表语句（`app_kv`、`auth_session`、`sync_scope`、`note_local`、`folder_local`、`recent_file`、`ui_state` + 索引），全部 `IF NOT EXISTS`。
 
 **`0002_align_legacy_columns`（Go 函数）**：把现有 `ensureColumn` 的三次调用原样搬进来：
 
@@ -400,15 +399,17 @@ func alignLegacyColumns(tx *sql.Tx) error {
 
 **`0005_folder_tree.sql`**：`folder_local` 增加 `parent_id`；本地唯一索引改为 `(scope_id, coalesce(parent_id, ''), lower(name)) WHERE scope_id='local'`；把 `note_local(scope='local')` 的 `folder_id='local-files'` 改写为未分类（移除内置「本地文件」）。
 
+**`0006_drop_outbox.sql`**：删除 `outbox` 表。云端命令（新建 / 删除 / 文件夹写）改为纯在线后，本地不再产生待重放的写操作（`docs/desktop-sync.md` §8）；旧库中未重放的队列项随表一起丢弃（预发布，不承担兼容成本）。
+
 ### 7.2 路径推演
 
 | 起始状态 | `user_version` | 执行 | 结果 |
 | --- | --- | --- | --- |
-| 全新安装 | 0 | `0001` 建表 → `0002` 补列（空操作）→ `0003` 建本地附件表 → `0004` 建文件夹唯一索引 → `0005` 建文件夹树 | 5 |
-| 现有老库（代码建的表，缺 3 列） | 0 | `0001` 全部跳过 → `0002` 补 3 列 → `0003` 建表 → `0004` 索引 → `0005` 树 | 5 |
-| 已有老库但 `recent_file` 缺失 | 0 | `0001` 补建缺失表 → `0002` 补列 → `0003` 建表 → `0004` 索引 → `0005` 树 | 5 |
-| 已迁移到最新 | 5 | 无 | 5 |
-| 降级后的库 | 6 | 拒绝启动 | 错误 |
+| 全新安装 | 0 | `0001` 建表 → `0002` 补列（空操作）→ `0003` 建本地附件表 → `0004` 建文件夹唯一索引 → `0005` 建文件夹树 → `0006` 删除 `outbox` | 6 |
+| 现有老库（代码建的表，缺 3 列） | 0 | `0001` 全部跳过 → `0002` 补 3 列 → `0003` 建表 → `0004` 索引 → `0005` 树 → `0006` 删表 | 6 |
+| 已有老库但 `recent_file` 缺失 | 0 | `0001` 补建缺失表 → `0002` 补列 → `0003` 建表 → `0004` 索引 → `0005` 树 → `0006` 删表 | 6 |
+| 已迁移到最新 | 6 | 无 | 6 |
+| 降级后的库 | 7 | 拒绝启动 | 错误 |
 
 老库不需要「baseline 特判」：`IF NOT EXISTS` 让 `0001` 对新旧库都成立，`0002` 的幂等补列把差异抹平。**这是本设计能平滑接管现有库的关键**，也是为什么 `0002` 必须是 Go 函数而不是纯 SQL。
 

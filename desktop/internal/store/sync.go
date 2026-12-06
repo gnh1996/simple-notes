@@ -81,17 +81,6 @@ type FolderRow struct {
 	Local bool `json:"local"`
 }
 
-// OutboxItem 是待重试的写操作。
-type OutboxItem struct {
-	ScopeID     string
-	Entity      string
-	ID          string
-	Op          string
-	Payload     string
-	RetryCount  int
-	NextRetryAt int64
-}
-
 func tagsJSON(tags []string) string {
 	if tags == nil {
 		return "[]"
@@ -190,14 +179,17 @@ func (s *Store) ApplyRemoteNotes(scopeID string, rows []RemoteNote) error {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(scope_id, id) DO UPDATE SET
 				kind           = excluded.kind,
-				title          = excluded.title,
-				-- 本地有未推送的归类修改时保留本地 folder_id，避免离线改文件夹被 manifest 打回
+				-- 本地有未推送的编辑时保留本地字段，避免一次索引同步把编辑打回
+				title          = CASE WHEN note_local.dirty = 1 THEN note_local.title
+				                      ELSE excluded.title END,
 				folder_id      = CASE WHEN note_local.dirty = 1 THEN note_local.folder_id
 				                      ELSE excluded.folder_id END,
-				pinned         = excluded.pinned,
+				pinned         = CASE WHEN note_local.dirty = 1 THEN note_local.pinned
+				                      ELSE excluded.pinned END,
 				publish_status = excluded.publish_status,
 				remote_version = excluded.remote_version,
-				updated_at     = excluded.updated_at,
+				updated_at     = CASE WHEN note_local.dirty = 1 THEN note_local.updated_at
+				                      ELSE excluded.updated_at END,
 				-- 本地有未推送修改时不跟随远端删除，交给冲突处理
 				deleted        = CASE WHEN note_local.dirty = 1 THEN note_local.deleted
 				                      ELSE excluded.deleted END,
@@ -478,7 +470,7 @@ func (s *Store) UpsertRemoteFolders(scopeID string, folders []FolderRow) error {
 	defer tx.Rollback()
 
 	if len(folders) == 0 {
-		if _, err := tx.Exec(`DELETE FROM folder_local WHERE scope_id = ? AND dirty = 0`, scopeID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM folder_local WHERE scope_id = ?`, scopeID); err != nil {
 			return err
 		}
 	} else {
@@ -491,7 +483,7 @@ func (s *Store) UpsertRemoteFolders(scopeID string, folders []FolderRow) error {
 		}
 		if _, err := tx.Exec(`
 			DELETE FROM folder_local
-			 WHERE scope_id = ? AND dirty = 0
+			 WHERE scope_id = ?
 			   AND id NOT IN (`+strings.Join(placeholders, ",")+`)`, args...); err != nil {
 			return err
 		}
@@ -526,24 +518,11 @@ func upsertRemoteFolder(exec folderExecer, scopeID string, folder FolderRow) err
 			create_time = CASE WHEN folder_local.create_time = 0 THEN excluded.create_time
 			                   ELSE folder_local.create_time END,
 			updated_at = excluded.updated_at
-		WHERE folder_local.dirty = 0
 	`, scopeID, folder.ID, folder.ParentID, folder.Name, folder.Sort, folder.CreateTime, folder.UpdatedAt)
 	return err
 }
 
-// SaveFolderLocal 写入云端文件夹的本地镜像改名（dirty=1）；create_time 只在首次写入时设置。
-func (s *Store) SaveFolderLocal(scopeID, id, name string, sort int, parentID string) error {
-	now := time.Now().UnixMilli()
-	_, err := s.db.Exec(`
-		INSERT INTO folder_local (scope_id, id, parent_id, name, sort, create_time, dirty, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-		ON CONFLICT(scope_id, id) DO UPDATE SET
-			name = excluded.name, sort = excluded.sort, dirty = 1, updated_at = excluded.updated_at
-	`, scopeID, id, parentID, name, sort, now, now)
-	return err
-}
-
-// DeleteFolderLocal 删除云端文件夹的本地镜像（推送失败时由 outbox 重试服务端删除）。
+// DeleteFolderLocal 删除云端文件夹的本地镜像（服务端确认删除后调用）。
 func (s *Store) DeleteFolderLocal(scopeID, id string) error {
 	_, err := s.db.Exec(`DELETE FROM folder_local WHERE scope_id = ? AND id = ?`, scopeID, id)
 	return err
@@ -641,33 +620,9 @@ func (s *Store) DeleteLocalFolder(id string) error {
 	return tx.Commit()
 }
 
-// MarkFolderSynced 清除文件夹 dirty（重放成功后）。
-func (s *Store) MarkFolderSynced(scopeID, id string) error {
-	_, err := s.db.Exec(`UPDATE folder_local SET dirty = 0 WHERE scope_id = ? AND id = ?`, scopeID, id)
-	return err
-}
-
-// MarkNoteDeletedLocal 本地删除：先墓碑 + dirty，等待推送。
-func (s *Store) MarkNoteDeletedLocal(scopeID, id string) error {
-	_, err := s.db.Exec(`
-		UPDATE note_local SET deleted = 1, dirty = 1, updated_at = ?
-		 WHERE scope_id = ? AND id = ?
-	`, time.Now().UnixMilli(), scopeID, id)
-	return err
-}
-
 // MarkLocalOnlySaved 纯本地笔记保存后清除 dirty（不参与推送）。
 func (s *Store) MarkLocalOnlySaved(scopeID, id string) error {
 	_, err := s.db.Exec(`UPDATE note_local SET dirty = 0 WHERE scope_id = ? AND id = ?`, scopeID, id)
-	return err
-}
-
-// MarkNoteCreateSynced 离线新建推送成功：只更新版本，不动正文 hash。
-func (s *Store) MarkNoteCreateSynced(scopeID, id string, version int64) error {
-	_, err := s.db.Exec(`
-		UPDATE note_local SET remote_version = ?, base_version = ?, dirty = 0, synced_at = ?
-		 WHERE scope_id = ? AND id = ?
-	`, version, version, time.Now().UnixMilli(), scopeID, id)
 	return err
 }
 
@@ -785,65 +740,6 @@ func (s *Store) CopyNoteLocal(fromScope string, row NoteRow, toScope string) (st
 	return newID, nil
 }
 
-// Enqueue 写入 outbox（同一实体合并为最新一条）。
-func (s *Store) Enqueue(scopeID, entity, id, op, payload string) error {
-	_, err := s.db.Exec(`
-		INSERT INTO outbox (scope_id, entity, id, op, payload, retry_count, next_retry_at, created_at)
-		VALUES (?, ?, ?, ?, ?, 0, 0, ?)
-		ON CONFLICT(scope_id, entity, id) DO UPDATE SET
-			op = excluded.op, payload = excluded.payload, retry_count = 0, next_retry_at = 0
-	`, scopeID, entity, id, op, payload, time.Now().UnixMilli())
-	return err
-}
-
-// PendingOutbox 返回待重试项。
-func (s *Store) PendingOutbox(scopeID string) ([]OutboxItem, error) {
-	rows, err := s.db.Query(`
-		SELECT scope_id, entity, id, op, payload, retry_count, next_retry_at
-		  FROM outbox WHERE scope_id = ? ORDER BY created_at ASC
-	`, scopeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]OutboxItem, 0, 8)
-	for rows.Next() {
-		var item OutboxItem
-		if err := rows.Scan(&item.ScopeID, &item.Entity, &item.ID, &item.Op,
-			&item.Payload, &item.RetryCount, &item.NextRetryAt); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-// RemoveOutbox 删除已被成功重放的项；op 条件避免把同 id 新入队的后续操作一起删掉。
-func (s *Store) RemoveOutbox(scopeID, entity, id, op string) error {
-	_, err := s.db.Exec(`DELETE FROM outbox WHERE scope_id = ? AND entity = ? AND id = ? AND op = ?`,
-		scopeID, entity, id, op)
-	return err
-}
-
-// BumpOutbox 记录失败次数并安排下次重试（指数退避，上限 5 分钟）。
-func (s *Store) BumpOutbox(scopeID, entity, id string) error {
-	var retry int
-	if err := s.db.QueryRow(`SELECT retry_count FROM outbox WHERE scope_id = ? AND entity = ? AND id = ?`,
-		scopeID, entity, id).Scan(&retry); err != nil {
-		return err
-	}
-	delay := time.Duration(1<<min(retry, 8)) * 2 * time.Second
-	if delay > 5*time.Minute {
-		delay = 5 * time.Minute
-	}
-	_, err := s.db.Exec(`
-		UPDATE outbox SET retry_count = retry_count + 1, next_retry_at = ?
-		 WHERE scope_id = ? AND entity = ? AND id = ?
-	`, time.Now().Add(delay).UnixMilli(), scopeID, entity, id)
-	return err
-}
-
-// NewUUID 生成 v4 UUID（离线新建 / 冲突副本使用）。
 // ListLocalNoteContents 返回纯本地笔记正文，供本地图片引用清理使用。
 func (s *Store) ListLocalNoteContents() ([]string, error) {
 	rows, err := s.db.Query(`SELECT content FROM note_local WHERE scope_id = 'local' AND content IS NOT NULL`)
@@ -862,6 +758,7 @@ func (s *Store) ListLocalNoteContents() ([]string, error) {
 	return out, rows.Err()
 }
 
+// NewUUID 生成客户端 UUID v4（云端新建 / 冲突副本使用）。
 func NewUUID() string {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
