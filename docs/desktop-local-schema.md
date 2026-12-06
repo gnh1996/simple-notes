@@ -432,7 +432,7 @@ func alignLegacyColumns(tx *sql.Tx) error {
   版本来自构建注入（`-Drevision` → build-info），无 Actuator 暴露；
 - OpenAPI `info.version` 为常量 `"v1"`（`OpenApiConfig.CONTRACT_VERSION`），是**契约代际标签**，
   不是构建版本；`/api/version` 的 `contract` 与之共用同一常量；
-- 桌面端 `system.Version/Commit/BuildTime` 由构建注入（`-ldflags -X`），展示在账户菜单与诊断信息，
+- 桌面端 `system.Version/Commit/BuildTime` 由构建注入（`-ldflags -X`），展示在「关于」与诊断信息，
   **不上报服务端**；
 - 桌面端允许用户填写任意服务器地址（`docs/desktop-sync.md` §7），因此**服务端与桌面端的版本天然可能不一致**；
   两端 UI 同时展示"本地版本 · 服务端版本"，不一致一眼可见；

@@ -9,8 +9,9 @@ import { defineConfig } from 'vite'
 const apiProxyTarget = process.env.VITE_API_PROXY ?? 'http://localhost:8080'
 
 /**
- * 管理端版本（docs/release.md）：构建时从 git 自动推导，Vite define 烘焙进包。
- * 显式环境变量（VITE_APP_VERSION / RELEASE_VERSION）仅给无 git 的 CI 构建用。
+ * 管理端版本与构建时间（docs/release.md §2）：构建时从 git 自动推导，Vite define 烘焙进包。
+ * 显式环境变量（VITE_APP_VERSION / VITE_APP_BUILD_TIME / RELEASE_*）仅给无 git 的 CI / 镜像构建用
+ * （docker 构建上下文不含 .git 与根 scripts/，只能靠 RELEASE_* 注入）。
  */
 function appVersion(): string {
   const override = process.env.VITE_APP_VERSION ?? process.env.RELEASE_VERSION
@@ -23,12 +24,24 @@ function appVersion(): string {
   }
 }
 
+/** 构建时刻统一取提交时刻（与 scripts/git-version.mjs 一致），保证同一提交反复构建结果相同。 */
+function appBuildTime(): string {
+  const override = process.env.VITE_APP_BUILD_TIME ?? process.env.RELEASE_BUILD_TIME
+  if (override) return override
+  try {
+    return execSync('git log -1 --format=%cI', { encoding: 'utf8' }).trim() || 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 export default defineConfig({
   // 容器部署时 admin 挂在同源 /admin/ 下（docker 内 nginx 托管）；本地开发保持 /
   base: process.env.VITE_ADMIN_BASE ?? '/',
   plugins: [vue(), tailwindcss()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion()),
+    __APP_BUILD_TIME__: JSON.stringify(appBuildTime()),
   },
   resolve: {
     alias: {

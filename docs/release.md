@@ -32,9 +32,9 @@ tag 上构建得干净版本（`0.2.0`）；tag 之后得 `0.2.0-3-gabc1234`；
 | 产物 | 版本来源 | 显示 |
 | --- | --- | --- |
 | 后端 jar | `scripts/build-backend.mjs` → `-Drevision` → `build-info` → `BuildProperties`；commit 只来自运行时 `APP_COMMIT`（不进 build-info） | `GET /api/version` → `{version, commit, buildTime, contract}` |
-| 管理端 | `vite.config.ts` 从 git 推导 → `define __APP_VERSION__` 烘焙 | 账户菜单：管理端 vX · 服务端 vY |
+| 管理端 | `vite.config.ts` 从 git 推导 → `define __APP_VERSION__` / `__APP_BUILD_TIME__` 烘焙；镜像构建由 `RELEASE_*` 注入 | 关于弹窗：管理端 vX · 服务端 vY/未知 · 两端构建时间 |
 | 博客 runtime | 随 jar 发布，版本 = 服务端版本，不单独维护 | 不展示 |
-| 桌面端 | `scripts/build-desktop.mjs` → Task 变量 → `-ldflags -X` 烘焙进 `system` 包 | 账户菜单：桌面端 vX · 服务端 vY/未知；诊断信息首行 |
+| 桌面端 | `scripts/build-desktop.mjs` → Task 变量 → `-ldflags -X` 烘焙进 `system` 包 | 关于弹窗：桌面端 vX · 服务端 vY/未知 · 两端构建时间；诊断信息首行 |
 
 服务端版本查询统一走 `GET /api/version`（匿名）。桌面端经 Go binding
 `SystemService.ServerVersion()` 转发，**WebView 不直连后端**；失败时展示"未知"，
@@ -63,7 +63,9 @@ node scripts/build-backend.mjs --skip-tests   # 可加 --dry-run 只打印命令
 docker build --target app -t simple-notes-app:0.2.0 \
   --build-arg RELEASE_VERSION=0.2.0 -f docker/Dockerfile .
 docker build --target web -t simple-notes-web:0.2.0 \
-  --build-arg RELEASE_VERSION=0.2.0 -f docker/Dockerfile .
+  --build-arg RELEASE_VERSION=0.2.0 \
+  --build-arg RELEASE_BUILD_TIME="$(git log -1 --format=%cI)" -f docker/Dockerfile .
+# web 镜像构建上下文没有 .git，RELEASE_BUILD_TIME 不传则关于弹窗显示"未知"
 # 受限网络 / HTTP 代理：bash scripts/docker-build.sh all
 # 部署 / 备份 / 外部数据库 / 裸机 nginx 见 docs/deployment.md
 
@@ -97,8 +99,8 @@ go test ./...                          # desktop/
 pnpm typecheck                         # frontend/
 ```
 
-人工确认：管理端账户菜单显示"管理端 v0.2.0 · 服务端 v0.2.0"；
-桌面端账户菜单显示"桌面端 v0.2.0 · 服务端 v0.2.0"，诊断信息首行一致。
+人工确认：账户菜单「关于」弹窗显示管理端 / 桌面端 v0.2.0、服务端 v0.2.0，
+两端构建时间与对应提交时刻一致；桌面端诊断信息首行版本一致。
 
 ## 5. 禁则
 
@@ -108,6 +110,6 @@ pnpm typecheck                         # frontend/
 - dev 构建禁止伪装成发布版本：脏树自动带 `-dirty` 后缀，无 git 时才回退 `0.0.0-dev`；
   官方发布物必须来自干净的 tag 提交（由上一条保证）。
 - 桌面端自动更新 / "已是最新版本"提示：在真正实现更新检查前不做，
-  关于页只做展示，不做"检查更新"按钮。
+  关于弹窗只做展示（版本 / 构建时间），不做"检查更新"按钮。
 - 需要独立发版节奏（桌面 hotfix 不带服务端）或自托管分发时，
   再拆成独立版本号 + 兼容矩阵，在此之前统一版本。

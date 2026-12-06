@@ -11,6 +11,9 @@ import { metaApi } from '@/api'
 /** 管理端自身版本：构建时注入（vite define <- git describe，无 git 时 0.0.0-dev）。 */
 export const APP_VERSION: string = __APP_VERSION__
 
+/** 管理端构建时间：构建时注入（提交时刻；无 git / 未注入时为 unknown）。 */
+export const APP_BUILD_TIME: string = __APP_BUILD_TIME__
+
 export type { VersionResponse }
 
 /** 查询服务端版本；失败返回 null，调用方展示"未知"，不阻塞页面。 */

@@ -86,7 +86,8 @@ dial tcp 127.0.0.1:8080: connectex: No connection could be made because the targ
 始终提供：
 
 - 打开日志目录；
-- 复制诊断信息（与弹层同一份内容）。
+- 复制诊断信息（与弹层同一份内容）；
+- 关于：桌面端 / 服务端版本与构建时间，只读，不做检查更新（`docs/release.md` §5）。
 
 不要求登录，便于本地模式下排查。
 

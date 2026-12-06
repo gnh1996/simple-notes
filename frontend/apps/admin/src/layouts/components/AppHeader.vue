@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, Expand, Fold, Moon, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
+import { ArrowDown, Expand, Fold, InfoFilled, Moon, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
 import { useBreakpoint } from '@simple-notes/shared'
 import { ElMessageBox } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
@@ -7,8 +7,9 @@ import { useRouter } from 'vue-router'
 
 import { useTheme } from '@/composables/useTheme'
 import { useAuthStore } from '@/stores/auth'
-import { APP_VERSION, fetchServerVersion } from '@/utils/version'
+import { fetchServerVersion, type VersionResponse } from '@/utils/version'
 
+import AboutDialog from './AboutDialog.vue'
 import AppBreadcrumb from './AppBreadcrumb.vue'
 
 defineProps<{ collapsed: boolean }>()
@@ -21,16 +22,20 @@ const { isDark, toggleTheme } = useTheme()
 
 const avatarText = computed(() => auth.displayName.slice(0, 1).toUpperCase() || 'U')
 
-const serverVersion = ref('')
+const serverInfo = ref<VersionResponse | null>(null)
+const aboutOpen = ref(false)
 
 onMounted(async () => {
-  const info = await fetchServerVersion()
-  serverVersion.value = info?.version ?? ''
+  serverInfo.value = await fetchServerVersion()
 })
 
 async function onCommand(command: string): Promise<void> {
   if (command === 'profile') {
     await router.push({ name: 'Profile' })
+    return
+  }
+  if (command === 'about') {
+    aboutOpen.value = true
     return
   }
   if (command === 'logout') {
@@ -86,15 +91,17 @@ async function onCommand(command: string): Promise<void> {
             <el-dropdown-item command="profile">
               <el-icon><User /></el-icon>个人中心
             </el-dropdown-item>
-            <el-dropdown-item command="logout" divided>
+            <el-dropdown-item command="about" divided>
+              <el-icon><InfoFilled /></el-icon>关于
+            </el-dropdown-item>
+            <el-dropdown-item command="logout">
               <el-icon><SwitchButton /></el-icon>退出登录
             </el-dropdown-item>
-            <div class="px-4 py-1 text-xs text-[var(--el-text-color-secondary)]">
-              管理端 v{{ APP_VERSION }} · 服务端 {{ serverVersion ? `v${serverVersion}` : '未知' }}
-            </div>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
     </div>
+
+    <AboutDialog v-model="aboutOpen" :server="serverInfo" />
   </header>
 </template>

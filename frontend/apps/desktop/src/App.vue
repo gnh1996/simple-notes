@@ -10,7 +10,7 @@ import type { FolderRow, NoteRow } from '../bindings/cc.naihao/simplenotes/deskt
 import { Service as SyncService } from '../bindings/cc.naihao/simplenotes/desktop/internal/syncsvc'
 import { Service as SystemService } from '../bindings/cc.naihao/simplenotes/desktop/internal/system'
 import { Binding as LogService } from '../bindings/cc.naihao/simplenotes/desktop/internal/logging'
-import type { Status } from '../bindings/cc.naihao/simplenotes/desktop/internal/system/models'
+import type { Status, VersionInfo } from '../bindings/cc.naihao/simplenotes/desktop/internal/system/models'
 import { useBreakpoint } from '@simple-notes/shared'
 import { Clipboard, Events } from '@wailsio/runtime'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -86,8 +86,8 @@ const UNCATEGORIZED_FOLDER = 'uncategorized'
 
 const session = ref<Session | null>(null)
 const status = ref<Status | null>(null)
-/** 服务端版本（GET /api/version；取不到时为空串，UI 展示"未知"）。 */
-const serverVersion = ref('')
+/** 服务端版本信息（GET /api/version；取不到时为 null，UI 展示"未知"）。 */
+const serverInfo = ref<VersionInfo | null>(null)
 const kind = ref<Kind>('NOTE')
 const sourceFilter = ref<LibraryFilter>('local')
 const folderId = ref('')
@@ -2108,9 +2108,9 @@ function toggleFocus(): void {
 async function refreshServerVersion(): Promise<void> {
   try {
     const info = await SystemService.ServerVersion()
-    serverVersion.value = info.version || ''
+    serverInfo.value = info?.version ? info : null
   } catch (err) {
-    serverVersion.value = ''
+    serverInfo.value = null
     log('warn', 'system.server-version', '服务端版本未知', { err: describeError(err).detail })
   }
 }
@@ -2183,7 +2183,7 @@ async function logout(): Promise<void> {
   }
   session.value = null
   status.value = null
-  serverVersion.value = ''
+  serverInfo.value = null
   syncError.value = ''
   if (sourceFilter.value === 'server') {
     sourceFilter.value = 'local'
@@ -2776,7 +2776,7 @@ function updateOnline(): void {
       v-if="!focusMode"
       :session="session"
       :status="status"
-      :server-version="serverVersion"
+      :server-info="serverInfo"
       :syncing="syncing"
       :online="online"
       :sidebar-open="sidebarOpen"

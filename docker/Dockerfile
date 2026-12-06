@@ -14,11 +14,15 @@
 
 ARG NODE_VERSION=24
 ARG RELEASE_VERSION=0.0.0-dev
+ARG RELEASE_BUILD_TIME=unknown
 
 # 1) 前端：admin 静态（web 镜像用） + blog runtime（随 jar 发布）
+# 构建上下文不含 .git 与根 scripts/，管理端版本 / 构建时间只能由 RELEASE_* 注入（docs/release.md §2）。
 FROM node:${NODE_VERSION}-bookworm-slim AS frontend
 ARG RELEASE_VERSION
+ARG RELEASE_BUILD_TIME
 ENV RELEASE_VERSION=${RELEASE_VERSION} \
+    RELEASE_BUILD_TIME=${RELEASE_BUILD_TIME} \
     VITE_ADMIN_BASE=/admin/
 WORKDIR /src/frontend
 # 不用 corepack：它内部用 Node fetch，不读取 HTTP(S)_PROXY（受限网络/CI 会失败）

@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { Session } from '../../bindings/cc.naihao/simplenotes/desktop/internal/auth/models'
-import type { Status } from '../../bindings/cc.naihao/simplenotes/desktop/internal/system/models'
+import type { Status, VersionInfo } from '../../bindings/cc.naihao/simplenotes/desktop/internal/system/models'
 import { ref } from 'vue'
 
 import type { ThemeMode } from '../composables/useTheme'
+import AboutDialog from './AboutDialog.vue'
 
 const props = defineProps<{
   session: Session | null
   status: Status | null
-  /** 服务端版本；空串表示未知。 */
-  serverVersion: string
+  /** 服务端版本信息；null 表示未知（未登录 / 取不到）。 */
+  serverInfo: VersionInfo | null
   syncing: boolean
   online: boolean
   sidebarOpen: boolean
@@ -50,6 +51,7 @@ const widthOptions: Array<{ value: 'limited' | 'full'; label: string }> = [
 const newMenu = ref(false)
 const accountMenu = ref(false)
 const syncMenu = ref(false)
+const aboutOpen = ref(false)
 
 function closeMenus(): void {
   newMenu.value = false
@@ -241,15 +243,14 @@ function createOverride(): void {
           </button>
         </div>
         <div class="my-1 border-t border-app-border" />
-        <p class="px-1 py-1 text-[10px] leading-relaxed text-app-muted">
-          桌面端 v{{ status?.version || '0.0.0-dev' }} · 服务端 {{ serverVersion ? `v${serverVersion}` : '未知' }}
-        </p>
-        <div class="my-1 border-t border-app-border" />
         <button class="w-full rounded px-2 py-1.5 text-left hover:bg-app-bg" type="button" @click="run(() => emit('open-logs'))">
           打开日志目录
         </button>
         <button class="w-full rounded px-2 py-1.5 text-left hover:bg-app-bg" type="button" @click="run(() => emit('copy-diagnostics'))">
           复制诊断信息
+        </button>
+        <button class="w-full rounded px-2 py-1.5 text-left hover:bg-app-bg" type="button" @click="closeMenus(); aboutOpen = true">
+          关于
         </button>
         <button
           v-if="session"
@@ -264,5 +265,13 @@ function createOverride(): void {
         </button>
       </div>
     </div>
+
+    <AboutDialog
+      :open="aboutOpen"
+      :version="status?.version ?? ''"
+      :build-time="status?.buildTime ?? ''"
+      :server="serverInfo"
+      @close="aboutOpen = false"
+    />
   </header>
 </template>
