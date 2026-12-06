@@ -418,7 +418,7 @@ function formatTime(value: number): string {
             v-if="sourceFilter !== 'file'"
             class="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-app-border text-sm leading-none text-app-muted hover:bg-app-bg hover:text-brand-400"
             type="button"
-            title="新建本地笔记（Ctrl+N）"
+            :title="sourceFilter === 'server' ? '新建云端文档（Ctrl+N）' : '新建本地笔记（Ctrl+N）'"
             @click="emit('new-note')"
           >
             +

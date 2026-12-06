@@ -1,6 +1,6 @@
 # 桌面端同步设计（本地优先 + 懒加载）
 
-> **状态：v1.8 · 2026-11-19（M0–M4 已实现；本地表结构改由有序迁移维护，见 `docs/desktop-local-schema.md`；v1.8 为文档瘦身，实现未变）**
+> **状态：v1.9 · 2026-12-06（M0–M4；云端新建改为纯在线，M3 的「离线新建云端笔记」决策已撤销；本地笔记仍可离线新建）**
 > 范围：桌面端本地数据模型、同步协议、冲突处理、账号隔离、后端接口增量
 > 关联：`docs/content-model.md`（内容模型 / 发布快照）、`docs/auth-rbac.md`（JWT 会话）、`docs/tech-stack.md`、`desktop/README.md`、`desktop/AGENTS.md`
 > 非目标：多服务器 / 多账号同时在线、附件离线缓存、发布历史同步、实时协作、全文索引
@@ -15,7 +15,7 @@
 | 冲突解决 | **整篇二选一**（本地 / 服务端），弹窗带文本 diff；被覆盖的一侧自动留「冲突副本」 |
 | 删除 | 软删除 + 墓碑同步；远端删除 / 本地删除都要传播 |
 | 文件夹 | 同步（单层、量小）；**标签不同步**，只作为笔记字段（名字数组）随笔记走 |
-| 离线新建 | 支持；笔记 id 由客户端生成 UUID，后端接受客户端 id |
+| 云端新建 | **纯在线**：先 POST 成功再落本地并打开；失败不落本地、不入 outbox；本地笔记仍可离线新建 |
 | 账号 | 单服务器单账号；切换后只显示当前 scope 与纯本地笔记；旧 scope 数据保留但隐藏 |
 | 附件 | v1 不缓存二进制；离线时显示占位，恢复网络后可看；桌面端插图见 `docs/desktop-media.md` |
 | 传输 | 一律走 Go binding `api.Do`；令牌只在 SQLite；正文为 JSON 字符串 |
@@ -24,7 +24,7 @@
 
 ### 1.1 目标
 
-1. 断网可编辑、可新建；恢复网络后自动推送，不丢内容。
+1. 断网可编辑本地笔记；云端新建要求在线（先 POST 成功再落本地）；恢复网络后自动推送已存在的修改，不丢内容。
 2. 启动与登录快：只拉索引，不拉正文；不因笔记总量线性变慢。
 3. 冲突可解释、可恢复：明确告诉用户哪一端改了什么，覆盖前留副本。
 4. 多端（Web 管理端 / 桌面端）编辑同一篇时，服务端 `version` 保证不静默覆盖。
@@ -118,7 +118,7 @@ GET /api/desktop/posts/sync?cursor=<opaque>&limit=500
       200 → base_version = remote_version = 新 version, dirty=0, base_hash=local_hash
       409 VERSION_CONFLICT → 拉一次详情 → 冲突状态（M1：整篇二选一；M3 加 diff）
       401 → 提示重新登录
-      网络错误 → 保留 dirty，状态「离线（本地已保存）」，下次编辑 / 同步重试
+      网络错误 → 保留 dirty，状态「离线（本地已保存）」，下次编辑时重试（同步只重放 outbox，不主动推 dirty）
 ```
 
 - 文章（`POST`）推送前会 `GET` 一次详情，把 `summary / slug / coverAttachmentId / authoredAt` 原样回传，避免误清空；
@@ -153,21 +153,26 @@ GET /api/desktop/posts/sync?cursor=<opaque>&limit=500
 - 「管理端发布」按钮：系统浏览器打开 `<server>/admin/posts/{id}`；管理端地址默认由后端地址推导，部署形态不同可用 `SIMPLE_NOTES_ADMIN_BASE` 覆盖；
 - 发布 / 下架会推进服务端 `version`；桌面保存遇到 409 时先比较内容 hash，**内容一致则静默对齐版本**，避免发布引起的假冲突。
 
-### 3.9 离线新建（M3）
+### 3.9 云端新建（纯在线）
 
 ```
-新建 → 本地生成 UUID（v4）→ 写入 note_local（dirty=1, content_loaded=1）
-     → POST /api/desktop/notes|posts { id, title, content, ... }
-        200 → MarkNoteCreateSynced（remote/base version = 返回 version）
-        网络 / 5xx / 401 → outbox(entity=note, op=create, payload={kind, body})
-        409 → 视为上一次已成功：GET 详情 → 对齐版本
+点击新建云端文档
+  → 校验登录 / 在线 / 标签数
+  → 客户端生成 UUID v4
+  → POST /api/desktop/notes|posts { id, title, content, tags, pinned, folderId? }
+      200/201 → 用响应写 note_local（synced，dirty=0）→ 打开并选中
+      409     → GET 详情 → 写本地 → 打开（幂等）
+      网络/超时 → GET 详情验证：找到则按成功；否则报错，不落本地、不开标签
+      401     → 提示重新登录，不落本地
+      4xx/5xx → 报错，不落本地
 ```
 
-- 服务端 `CreateNoteRequest` / `CreatePostRequest` 接受可选 `id`（UUID 校验），已存在返回 409；
+- 服务端 `CreateNoteRequest` / `CreatePostRequest` 接受可选 `id`（UUID 校验），已存在返回 409；客户端 UUID 用于 409 对齐与传输失败后的详情验证；
 - 正文校验由 `@NotBlank` 放宽为 `@NotNull`：允许空白笔记（新建后立即开始写）；
-- outbox 重放成功后若本地内容已再次变化，会追加一条 `update` 操作继续推送（note 的 op 只有 `create` / `update` / `delete`）；
-- `RemoveOutbox` 带 `op` 条件，避免把同 id 新入队的 `update` 误删；
-- 离线新建的笔记仍位于当前 scope；冲突副本等「纯本地」笔记使用 `scope=local`，也会进入列表并标「本地」。
+- **不再先写本地、不再入 outbox(create)**：创建失败不产生本地行 / 标签；历史版本的 outbox `create` 仍由 `syncsvc.replayCreate` 兼容重放；
+- 创建成功后由前端切到云端页签 / 类型 / 文件夹并打开标签；创建后的编辑仍本地先写 + 800ms 防抖推送；
+- 「纳入云端」「同步到云端」同样先 POST 成功，再写本地 / 迁移 scope；失败保持原样；
+- 冲突副本等「纯本地」笔记使用 `scope=local`，也会进入列表并标「本地」。
 
 ## 4. 本地数据模型（SQLite）
 
@@ -176,9 +181,9 @@ GET /api/desktop/posts/sync?cursor=<opaque>&limit=500
 | 表 | 同步相关语义 |
 | --- | --- |
 | `sync_scope` | `local` / `srv:<serverId>:user:<userId>`，仅一个远端 scope 激活；`local` 永不入 outbox |
-| `note_local` | `content_loaded=1` 才有正文，存根只有标题 / 文件夹 / 版本；`local/base_hash` 判冲突；`dirty` 只标未同步，推送失败才写 outbox |
+| `note_local` | `content_loaded=1` 才有正文，存根只有标题 / 文件夹 / 版本；`local/base_hash` 判冲突；`dirty` 只标未同步；云端新建成功后直接写 synced 行，不再产生「未创建」脏行 |
 | `folder_local` | v2.0 树（`parent_id` 根 NULL）；物理删除（无 `deleted` 列），未推送的删除由 outbox 重放 |
-| `outbox` | `entity=note\|folder`（代码尚未产出 `publish`）；`op=create\|update\|delete`（note）/ `rename\|delete`（folder）；按 `(entity, id)` 去重 |
+| `outbox` | `entity=note\|folder`（代码尚未产出 `publish`）；`op=create\|update\|delete`（note）/ `rename\|delete`（folder）；按 `(entity, id)` 去重；**新建不再产出 `create`，该 op 仅用于兼容历史队列** |
 
 约定：
 
@@ -196,12 +201,12 @@ GET /api/desktop/posts/sync?cursor=<opaque>&limit=500
 | `PUT /api/desktop/notes/{id}`、`PUT /api/desktop/posts/{id}` | 草稿编辑；`version` CAS，409 `VERSION_CONFLICT`；权限 `desktop:note:update` / `desktop:post:update` | ✅ M1 |
 | `DELETE /api/desktop/notes/{id}`、`DELETE /api/desktop/posts/{id}` | 软删除；权限 `desktop:note:delete` / `desktop:post:delete` | ✅ M2 |
 | `POST/PUT/DELETE /api/desktop/note-folders` | 文件夹新建 / 改名 / 删除；权限 `desktop:folder:write` | ✅ M2 |
-| `POST /api/desktop/notes`、`POST /api/desktop/posts` | 新建（接受客户端 UUID，允许空白正文）；权限 `desktop:note:create` / `desktop:post:create` | ✅ M3 |
+| `POST /api/desktop/notes`、`POST /api/desktop/posts` | 纯在线新建（接受客户端 UUID，允许空白正文）；成功后桌面端才落本地；权限 `desktop:note:create` / `desktop:post:create` | ✅ M3 |
 | `POST /api/desktop/media` | 桌面端图片上传；权限 `desktop:media:upload`；见 `docs/desktop-media.md` | ✅ v1 |
 | `V13`–`V16` | desktop 读 / 写 / 删除 / 文件夹 / 新建权限节点（只追加） | ✅ |
 | `NoteFolderResponse` 增 `updateTime` | 文件夹 LWW 判定 | ✅ M0 |
 | `PUT /api/desktop/notes/{id}`、`POST`、`DELETE` | 编辑 / 新建 / 删除；`version` CAS | M1–M2 |
-| `CreateNoteRequest` / `CreatePostRequest` 接受可选 `id` | 离线新建，客户端 UUID | M3 |
+| `CreateNoteRequest` / `CreatePostRequest` 接受可选 `id` | 客户端 UUID，用于 409 对齐与传输失败验证 | M3 |
 | `pnpm gen:api` | 契约变更后重新生成 `packages/api` | 每次 |
 
 不改动：`PUT` 的 `version` 语义、发布快照、JWT 会话、admin 路径域。
@@ -250,6 +255,7 @@ local_hash != remote_hash 且均 != base_hash  → 冲突
 - outbox 按 `(entity, id)` 去重，保存只留最新 payload；
 - 重试时机：启动 / 同步前自动 flush，手动「重试」按钮；
 - 失败指数退避（2s 起，上限 5 分钟），`401` / `409` 不重试；
+- **云端新建不再入 outbox**：创建失败直接报错、不落本地；`create` 仅用于兼容历史队列；
 - 队列内容只存在本地，不上传日志，不写令牌。
 
 ## 9. 安全与约束
@@ -262,6 +268,7 @@ local_hash != remote_hash 且均 != base_hash  → 冲突
 ## 10. 已知限制与后续
 
 - 未缓存正文离线不可读（已确认接受）；如需改善，加后台预取与 LRU 缓存；
+- 云端新建要求在线；离线时只能新建本地笔记，联网后再「同步到云端」；
 - 全文搜索：在线走服务端 `keyword`，离线仅标题 + 已缓存正文；
 - 服务端无 `content_hash` 时，内容相同但版本不同的场景要拉正文才能确认（低频，可接受）；
 - 文件夹冲突采用 LWW（服务端优先），如需严格需补 `update_time` / `version`；

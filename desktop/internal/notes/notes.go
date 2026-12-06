@@ -46,7 +46,7 @@ type CreateInput struct {
 	Title    string `json:"title"`
 	Content  string `json:"content"`
 	FolderID string `json:"folderId"`
-	// Target 为空时沿用旧行为（登录后落服务端，否则本地）；"local" 强制仅本地。
+	// Target: "local" 仅本地；"server" 纯在线（需登录 + 在线）；空值按本地处理。
 	Target string `json:"target"`
 }
 
@@ -127,6 +127,7 @@ type remoteDetail struct {
 	Tags         []string
 	Pinned       bool
 	Version      int64
+	UpdateTime   int64
 	PublishState string
 	HasChanges   bool
 
@@ -146,7 +147,18 @@ func (d remoteDetail) applyTo(row *store.NoteRow) {
 	row.HasUnpublishedChanges = d.HasChanges
 	row.Tags = d.Tags
 	row.RemoteVersion = d.Version
+	if d.UpdateTime > 0 {
+		row.UpdatedAt = d.UpdateTime
+	}
 }
+
+// createFailure 是纯在线创建的失败结果：不落本地、不入 outbox。
+type createFailure struct {
+	state   string
+	message string
+}
+
+func (e *createFailure) Error() string { return e.message }
 
 // List 返回本地索引；kind 为空时返回全部（NOTE / POST）。
 // 无 active scope 时只返回纯本地笔记（免登录模式）。
@@ -507,95 +519,183 @@ func (s *Service) copyRemoteSide(scopeID, kind string, detail remoteDetail) erro
 	return err
 }
 
-// Create 离线新建：本地先生成 UUID 并写入，再尝试推送；未登录时只写本地。
+// Create 新建笔记：本地目标只写本地；云端目标纯在线创建（POST 成功后才落本地，失败不落本地）。
 func (s *Service) Create(input CreateInput) (*SaveResult, error) {
 	scope, hasScope, err := s.db.ActiveScope()
 	if err != nil {
 		return nil, err
 	}
+	if input.Target == "server" && !hasScope {
+		return &SaveResult{State: "error", Message: "请先登录后再新建云端文档"}, nil
+	}
+	serverTarget := input.Target == "server" && hasScope
 	kind := input.Kind
-	if kind != "POST" || !hasScope || input.Target == "local" {
+	if kind != "POST" || !serverTarget {
 		kind = "NOTE"
 	}
 	title := strings.TrimSpace(input.Title)
 	if title == "" {
 		title = "未命名"
 	}
-	scopeID := "local"
-	folderID := ""
-	forceLocal := input.Target == "local"
-	if hasScope && !forceLocal {
-		scopeID = scope.ScopeID
-		folderID = s.normalizeFolderID(scopeID, input.FolderID)
-	} else {
-		folderID = s.normalizeFolderID("local", input.FolderID)
-	}
 	row := store.NoteRow{
 		ID:            store.NewUUID(),
 		Kind:          kind,
 		Title:         title,
 		Content:       input.Content,
-		FolderID:      folderID,
 		Tags:          []string{},
 		ContentLoaded: true,
 		UpdatedAt:     time.Now().UnixMilli(),
 	}
+	if serverTarget {
+		row.FolderID = s.normalizeFolderID(scope.ScopeID, input.FolderID)
+		return s.createOnServer(scope.ScopeID, row)
+	}
+	row.FolderID = s.normalizeFolderID("local", input.FolderID)
 	tagsJSON, _ := json.Marshal(row.Tags)
 	hash := ContentHash(row)
-	if err := s.db.InsertNoteLocal(scopeID, row, string(tagsJSON), hash); err != nil {
+	if err := s.db.InsertNoteLocal("local", row, string(tagsJSON), hash); err != nil {
 		return nil, fmt.Errorf("保存本地: %w", err)
 	}
-	if !hasScope || forceLocal {
-		_ = s.db.MarkLocalOnlySaved(scopeID, row.ID)
-		row.Dirty = false
-		row.LocalOnly = true
-		return &SaveResult{State: "synced", Note: &row, Message: "本地笔记已保存"}, nil
-	}
-	return s.pushCreate(scopeID, row, hash)
+	_ = s.db.MarkLocalOnlySaved("local", row.ID)
+	row.Dirty = false
+	row.LocalOnly = true
+	return &SaveResult{State: "synced", Note: &row, Message: "本地笔记已保存"}, nil
 }
 
-// pushCreate 把一条已写入本地的笔记推到服务端；失败入 outbox。
-func (s *Service) pushCreate(scopeID string, row store.NoteRow, hash string) (*SaveResult, error) {
-	body := map[string]any{
-		"id":       row.ID,
-		"title":    row.Title,
-		"content":  row.Content,
-		"tags":     row.Tags,
-		"pinned":   false,
-		"folderId": nullableString(row.FolderID),
+// createOnServer 纯在线创建：先 POST，成功后才写本地；失败不落本地、不入 outbox。
+func (s *Service) createOnServer(scopeID string, row store.NoteRow) (*SaveResult, error) {
+	detail, err := s.postCreate(row)
+	if err != nil {
+		var failure *createFailure
+		if errors.As(err, &failure) {
+			return &SaveResult{State: failure.state, Message: failure.message}, nil
+		}
+		return nil, err
 	}
-	raw, _ := json.Marshal(body)
+	return s.applyCreated(scopeID, row, detail)
+}
+
+// applyCreated 用服务端返回的详情写入一条已同步行。
+func (s *Service) applyCreated(scopeID string, row store.NoteRow, detail remoteDetail) (*SaveResult, error) {
+	detail.applyTo(&row)
+	row.LocalOnly = false
+	row.Dirty = false
+	row.Deleted = false
+	row.RemoteDeleted = false
+	if row.UpdatedAt == 0 {
+		row.UpdatedAt = time.Now().UnixMilli()
+	}
+	row.BaseVersion = detail.Version
+	row.RemoteVersion = detail.Version
+	tagsJSON, _ := json.Marshal(row.Tags)
+	hash := ContentHash(row)
+	if err := s.db.UpsertNoteFromServer(scopeID, row, string(tagsJSON), hash); err != nil {
+		return nil, fmt.Errorf("保存本地: %w", err)
+	}
+	return &SaveResult{State: "synced", Note: &row, Message: "已创建到云端"}, nil
+}
+
+// postCreate 调服务端创建接口；不写本地、不入 outbox。
+func (s *Service) postCreate(row store.NoteRow) (remoteDetail, error) {
+	body := map[string]any{
+		"id":      row.ID,
+		"title":   row.Title,
+		"content": row.Content,
+		"tags":    row.Tags,
+		"pinned":  row.Pinned,
+	}
 	path := "/desktop/notes"
 	if row.Kind == "POST" {
 		path = "/desktop/posts"
+	} else {
+		body["folderId"] = nullableString(row.FolderID)
 	}
+	raw, _ := json.Marshal(body)
 	resp, err := s.api.Do(api.Request{Method: http.MethodPost, Path: path, Body: string(raw)})
 	if err != nil {
-		s.enqueueCreate(scopeID, row.Kind, body)
-		return &SaveResult{State: "offline", Note: &row, Message: "已离线保存，联网后自动创建"}, nil
-	}
-	if resp.Status == http.StatusOK || resp.Status == http.StatusCreated {
-		version := parseVersion(resp.Body)
-		_ = s.db.MarkNoteSynced(scopeID, row.ID, version, hash)
-		row.BaseVersion = version
-		row.RemoteVersion = version
-		row.Dirty = false
-		return &SaveResult{State: "synced", Note: &row, Message: "已创建"}, nil
-	}
-	if resp.Status == http.StatusConflict {
+		// 请求可能已在服务端成功但响应丢失：按 id 验证一次，避免误报失败后重复创建。
 		if detail, fetchErr := s.fetchDetail(row.Kind, row.ID); fetchErr == nil {
-			_ = s.db.MarkNoteSynced(scopeID, row.ID, detail.Version, hash)
-			row.BaseVersion = detail.Version
-			row.RemoteVersion = detail.Version
-			row.Dirty = false
-			return &SaveResult{State: "synced", Note: &row, Message: "已创建"}, nil
+			return detail, nil
 		}
+		return remoteDetail{}, &createFailure{state: "offline", message: "无法连接云端，未创建文档"}
 	}
-	if resp.Status == http.StatusUnauthorized || resp.Status >= 500 {
-		s.enqueueCreate(scopeID, row.Kind, body)
-		return &SaveResult{State: "offline", Note: &row, Message: "已离线保存，联网后自动创建"}, nil
+	switch resp.Status {
+	case http.StatusOK, http.StatusCreated:
+		return detailFromResponse(row.Kind, resp.Body)
+	case http.StatusConflict:
+		detail, fetchErr := s.fetchDetail(row.Kind, row.ID)
+		if fetchErr != nil {
+			return remoteDetail{}, &createFailure{state: "error", message: "云端已存在该内容，但读取失败，请稍后重试"}
+		}
+		return detail, nil
+	case http.StatusUnauthorized:
+		return remoteDetail{}, &createFailure{state: "error", message: "登录已失效，请重新登录"}
+	default:
+		message := api.ErrorMessage(resp.Status, resp.Body)
+		if resp.Status >= 500 {
+			message = "云端暂时不可用，请稍后重试"
+		}
+		return remoteDetail{}, &createFailure{state: "error", message: message}
 	}
-	return &SaveResult{State: "error", Note: &row, Message: api.ErrorMessage(resp.Status, resp.Body)}, nil
+}
+
+// detailFromResponse 解析创建接口返回的详情。
+func detailFromResponse(kind, raw string) (remoteDetail, error) {
+	if kind == "POST" {
+		var post postDetail
+		if err := json.Unmarshal([]byte(raw), &post); err != nil {
+			return remoteDetail{}, fmt.Errorf("解析响应: %w", err)
+		}
+		return remoteDetailFromPost(post), nil
+	}
+	var note noteDetail
+	if err := json.Unmarshal([]byte(raw), &note); err != nil {
+		return remoteDetail{}, fmt.Errorf("解析响应: %w", err)
+	}
+	return remoteDetailFromNote(note), nil
+}
+
+func remoteDetailFromNote(note noteDetail) remoteDetail {
+	return remoteDetail{
+		Title:      note.Title,
+		Content:    note.Content,
+		FolderID:   note.FolderID,
+		Tags:       sortedTagNames(note.Tags),
+		Pinned:     note.Pinned,
+		Version:    note.Version,
+		UpdateTime: parseNoteTime(note.UpdateTime),
+	}
+}
+
+func remoteDetailFromPost(post postDetail) remoteDetail {
+	return remoteDetail{
+		Title:        post.Title,
+		Content:      post.Content,
+		FolderID:     post.FolderID,
+		Tags:         sortedTagNames(post.Tags),
+		Pinned:       post.Pinned,
+		Version:      post.Version,
+		UpdateTime:   parseNoteTime(post.UpdateTime),
+		PublishState: post.PublishStatus,
+		HasChanges:   post.HasUnpublishedChanges,
+		Summary:      post.Summary,
+		Slug:         post.Slug,
+		CoverID:      post.CoverAttachmentID,
+		AuthoredAt:   post.AuthoredAt,
+	}
+}
+
+func parseNoteTime(raw string) int64 {
+	if raw == "" {
+		return 0
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return parsed.UnixMilli()
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return parsed.UnixMilli()
+	}
+	return 0
 }
 
 // ImportFile 把临时编辑内容纳入管理：仅本地或云端。
@@ -651,55 +751,11 @@ func (s *Service) ImportFile(input ImportInput) (*SaveResult, error) {
 	if !ok {
 		return nil, errors.New("请先登录后再同步到云端")
 	}
-	folderID := s.normalizeFolderID(scope.ScopeID, input.FolderID)
-	row.FolderID = folderID
-	tagsJSON, _ := json.Marshal(row.Tags)
-	hash := ContentHash(row)
-	if err := s.db.InsertNoteLocal(scope.ScopeID, row, string(tagsJSON), hash); err != nil {
-		return nil, fmt.Errorf("保存本地: %w", err)
-	}
-	res, err := s.pushCreate(scope.ScopeID, row, hash)
-	if err != nil {
-		return nil, err
-	}
-	return s.fallbackToLocal(scope.ScopeID, res), nil
+	row.FolderID = s.normalizeFolderID(scope.ScopeID, input.FolderID)
+	return s.createOnServer(scope.ScopeID, row)
 }
 
-// fallbackToLocal 在云端明确拒绝创建时把笔记退回本地「未分类」，避免留下无法保存的脏行。
-func (s *Service) fallbackToLocal(scopeID string, result *SaveResult) *SaveResult {
-	return s.fallbackToLocalWithContent(scopeID, result, "")
-}
-
-// fallbackToLocalWithContent 额外恢复迁移前的正文（图片引用仍是 local-media），
-// 只在「本地 → 云端」这类本地引用仍然有效的场景传入；普通新建失败传空串。
-func (s *Service) fallbackToLocalWithContent(scopeID string, result *SaveResult, originalContent string) *SaveResult {
-	if result == nil || result.State != "error" || result.Note == nil {
-		return result
-	}
-	row := result.Note
-	if originalContent == "" {
-		if err := s.db.MoveNoteScope(scopeID, "local", row.ID, ""); err != nil {
-			return result
-		}
-	} else {
-		snapshot := *row
-		snapshot.Content = originalContent
-		snapshot.FolderID = ""
-		hash := ContentHash(snapshot)
-		if err := s.db.MoveNoteScopeWithContent(scopeID, "local", row.ID, "", originalContent, hash); err != nil {
-			return result
-		}
-		row.Content = originalContent
-	}
-	_ = s.db.MarkLocalOnlySaved("local", row.ID)
-	result.Note.LocalOnly = true
-	result.Note.FolderID = ""
-	result.Note.Dirty = false
-	result.Message = "云端创建失败，已保留为本地笔记：" + result.Message
-	return result
-}
-
-// PromoteLocal 把仅本地笔记迁移到服务端 scope（保留 id，替换文件夹）。
+// PromoteLocal 把仅本地笔记同步到云端：先 POST 成功，再迁移本地行；失败保持本地不动。
 func (s *Service) PromoteLocal(id, folderID string) (*SaveResult, error) {
 	scope, ok, err := s.db.ActiveScope()
 	if err != nil {
@@ -721,7 +777,6 @@ func (s *Service) PromoteLocal(id, folderID string) (*SaveResult, error) {
 	if !row.ContentLoaded {
 		return nil, errors.New("笔记正文尚未加载")
 	}
-	originalContent := row.Content
 	content := row.Content
 	if s.media != nil {
 		content, err = s.media.RewriteLocalRefsToServer(content)
@@ -729,42 +784,33 @@ func (s *Service) PromoteLocal(id, folderID string) (*SaveResult, error) {
 			return nil, fmt.Errorf("上传本地图片: %w", err)
 		}
 	}
-	folderID = s.normalizeFolderID(scope.ScopeID, folderID)
 	row.Content = content
-	row.FolderID = folderID
-	row.Dirty = true
-	row.LocalOnly = false
-	hash := ContentHash(row)
-	// 图片引用已改写为服务端 URL，必须和 scope 一起落库；否则本地缓存 / 后续保存会把旧引用带回。
-	if err := s.db.MoveNoteScopeWithContent("local", scope.ScopeID, id, folderID, content, hash); err != nil {
-		return nil, fmt.Errorf("迁移本地笔记: %w", err)
-	}
-	res, err := s.pushCreate(scope.ScopeID, row, hash)
+	row.FolderID = s.normalizeFolderID(scope.ScopeID, folderID)
+	row.UpdatedAt = time.Now().UnixMilli()
+	detail, err := s.postCreate(row)
 	if err != nil {
+		var failure *createFailure
+		if errors.As(err, &failure) {
+			return &SaveResult{State: failure.state, Message: failure.message}, nil
+		}
 		return nil, err
 	}
-	result := s.fallbackToLocalWithContent(scope.ScopeID, res, originalContent)
-	if result != nil && result.State == "synced" && s.media != nil {
+	detail.applyTo(&row)
+	row.LocalOnly = false
+	row.Dirty = false
+	row.Deleted = false
+	row.RemoteDeleted = false
+	row.BaseVersion = detail.Version
+	row.RemoteVersion = detail.Version
+	tagsJSON, _ := json.Marshal(row.Tags)
+	hash := ContentHash(row)
+	if err := s.db.MoveNoteScopeFromServer("local", scope.ScopeID, id, row, string(tagsJSON), hash); err != nil {
+		return nil, fmt.Errorf("迁移本地笔记: %w", err)
+	}
+	if s.media != nil {
 		_ = s.media.Cleanup()
 	}
-	return result, nil
-}
-
-func (s *Service) enqueueCreate(scopeID, kind string, body map[string]any) {
-	payload, _ := json.Marshal(map[string]any{"kind": kind, "body": body})
-	_ = s.db.Enqueue(scopeID, "note", body["id"].(string), "create", string(payload))
-}
-
-func parseVersion(raw string) int64 {
-	var detail noteDetail
-	if err := json.Unmarshal([]byte(raw), &detail); err == nil {
-		return detail.Version
-	}
-	var post postDetail
-	if err := json.Unmarshal([]byte(raw), &post); err == nil {
-		return post.Version
-	}
-	return 0
+	return &SaveResult{State: "synced", Note: &row, Message: "已同步到云端"}, nil
 }
 
 // Delete 本地删除：墓碑 + 立即推送；失败写入 outbox 等待重试。
@@ -973,33 +1019,13 @@ func (s *Service) fetchDetail(kind, id string) (remoteDetail, error) {
 		if err := s.api.Get("/desktop/posts/"+id, &post); err != nil {
 			return remoteDetail{}, err
 		}
-		return remoteDetail{
-			Title:        post.Title,
-			Content:      post.Content,
-			FolderID:     post.FolderID,
-			Tags:         sortedTagNames(post.Tags),
-			Pinned:       post.Pinned,
-			Version:      post.Version,
-			PublishState: post.PublishStatus,
-			HasChanges:   post.HasUnpublishedChanges,
-			Summary:      post.Summary,
-			Slug:         post.Slug,
-			CoverID:      post.CoverAttachmentID,
-			AuthoredAt:   post.AuthoredAt,
-		}, nil
+		return remoteDetailFromPost(post), nil
 	}
 	var detail noteDetail
 	if err := s.api.Get("/desktop/notes/"+id, &detail); err != nil {
 		return remoteDetail{}, err
 	}
-	return remoteDetail{
-		Title:    detail.Title,
-		Content:  detail.Content,
-		FolderID: detail.FolderID,
-		Tags:     sortedTagNames(detail.Tags),
-		Pinned:   detail.Pinned,
-		Version:  detail.Version,
-	}, nil
+	return remoteDetailFromNote(detail), nil
 }
 
 func sortedTagNames(tags []tagBrief) []string {

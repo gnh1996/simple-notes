@@ -20,9 +20,9 @@
 | 启动行为 | **默认进入本地模式（不弹登录页）**：未登录时就是本地 Markdown 编辑器；登录是顶栏可选入口 |
 | 保存策略 | **显式保存**（Ctrl+S / 保存按钮）写回源文件；不自动写盘 |
 | 导入语义 | **一次性快照**：导入的是当前编辑器内容，之后不再跟踪源文件 |
-| 导入位置 | 仅本地（`scope='local'`，免登录）或云端（active scope + `POST /api/desktop/notes`，需登录） |
+| 导入位置 | 仅本地（`scope='local'`，免登录）或云端（active scope + `POST /api/desktop/notes`，需登录且在线） |
 | 本地导入的分组 | 默认「未分类」；可选择树中的某个本地文件夹；**不再有内置「本地文件」分组** |
-| 云端同步 | 复用离线新建通道；沿用本地笔记 id；移动时只替换为**手选**的云端文件夹 |
+| 云端同步 | 纯在线：先 `POST` 成功，再写本地 / 迁移 scope；沿用本地笔记 id；移动时只替换为**手选**的云端文件夹；失败保持原样 |
 | 最近打开 | 记录路径 / 文件名 / 时间，最多 20 条；**全局**（不按账号隔离）；可单条移除 / 清空；不存正文 |
 | 打开并纳入 | v1 提供：打开按钮下拉「打开并纳入管理…」，打开后直接弹导入对话框 |
 | 同步目标文件夹 | 云端导入 / 同步时只从云端文件夹树中选择，默认「未分类」；**不做名称匹配、不自动创建**；本地文件夹 id 永不发送 |
@@ -277,25 +277,26 @@ notes.ImportFile({ title, content, target: "local", folderId })
 
 ```text
 notes.ImportFile({ ..., target: "server", folderId })
-  1. 要求已登录（active scope + token）；未登录直接报错并提示先登录
-  2. 先落 note_local(activeScope, dirty=1)
-  3. POST /api/desktop/notes（body 带本地 UUID；folderId 为所选云端文件夹或 null）
-       ├ 200/201 → MarkNoteSynced(version) → 「已同步」
-       ├ 409     → GET 详情：hash 一致则对齐版本；不一致进入现有冲突流程
-       ├ 401/5xx/网络错误 → outbox(create) → 「离线（待同步）」
-       └ 其他 4xx → 保留本地并提示错误
+  1. 要求已登录 + 在线（active scope + token）；未登录 / 离线直接报错
+  2. 处理图片引用（上传并改写为服务端 URL）
+  3. POST /api/desktop/notes（body 带客户端 UUID；folderId 为所选云端文件夹或 null）
+       ├ 200/201 → 用响应写 note_local(activeScope, synced) → 「已同步」
+       ├ 409     → GET 详情 → 对齐后写本地
+       ├ 401/4xx/5xx → 报错，不落本地（导入对话框保留）
+       └ 网络/超时 → GET 详情验证：找到则按成功；否则报错，不落本地
 ```
 
-- 复用 `notes.Create` 已有的「客户端 UUID + outbox + 409 对齐」路径，不新增接口；
+- 不新增接口；**不再先落本地、不再入 outbox(create)**；历史版本的 outbox `create` 仍兼容重放；
 - 已存在的「仅本地」笔记，在列表 / 编辑器提供「同步到云端」动作：
 
 ```text
 notes.PromoteLocal(id, folderId)
   → 读取 scope='local' 行（必须 content_loaded）
   → folderId 为空则落「未分类」；否则必须是当前账号的云端文件夹 id
-  → store.MoveNoteScope('local' → activeScope)（scope_id 改写，folder_id 更新，dirty=1）
+  → 处理本地图片引用（上传并改写为服务端 URL）
   → POST /api/desktop/notes（id 不变）
-  → 成功 / 409 / 离线处理同上
+      ├ 成功 → 用响应把本地行迁移到 activeScope（synced）→ 打开并选中
+      └ 失败 → 保持本地不动，对话框内报错
 ```
 
 - 移动后 `GetNoteAny` 不再命中 local，列表也不会出现重复项；
@@ -353,14 +354,14 @@ notes.PromoteLocal(id, folderId)
 | `Folders()` | 返回「全部笔记 / 未分类」+ 本地文件夹树 + 云端文件夹镜像；行内带 `parentId`、`local`，`noteCount` 按**子树**聚合，空文件夹也返回 |
 | `Open(id)` | 已支持 `local`，无需改动 |
 | `Save(input)` | 支持 `folderId`；按 scope 归一：本地只接受该 scope 已存在的文件夹，云端只接受当前账号文件夹，未知 / 跨 scope 一律落「未分类」 |
-| `Create(input)` | 无 active scope / `target=local` 时插入 `scope='local'`，可带本地文件夹，并 `MarkLocalOnlySaved` |
+| `Create(input)` | `target=local` / 无 active scope 时插入 `scope='local'`，可带本地文件夹，并 `MarkLocalOnlySaved`；`target=server` 纯在线（POST 成功后才落本地） |
 | `Delete(id)` | 已支持 `local`，无需改动 |
 | `ImportFile(input)` | 临时内容 → 本地（所选本地文件夹，默认未分类）/ 云端（所选云端文件夹，默认未分类） |
-| `PromoteLocal(id, folderId)` | 仅本地 → 云端（要求登录；`folderId` 必须是当前账号的云端文件夹，空则未分类） |
+| `PromoteLocal(id, folderId)` | 仅本地 → 云端（要求登录 + 在线；`folderId` 必须是当前账号的云端文件夹，空则未分类） |
 
-- 复用 `Create` 的 POST / outbox / 409 对齐逻辑，避免两套推送代码；
-- 服务端明确拒绝（非 401/5xx）时回退为「仅本地」，避免留下无法保存的脏行；
-- `store` 新增 `MoveNoteScope(fromScope, toScope, id, folderID)`；
+- 复用 `Create` 的「客户端 UUID + POST + 409 对齐」逻辑，避免两套推送代码；**不再入 outbox(create)**；
+- 服务端拒绝 / 网络失败时不回退、不落本地：导入保留文件标签与对话框，同步到云端保留本地笔记，直接报错；
+- `store` 新增 `MoveNoteScopeFromServer`（POST 成功后迁移本地行并写入服务端基线）；
 - **表结构以 `docs/desktop-local-schema.md` 为准**（v1.1 时仅新增 `recent_file`；后续 `ui_state/0003/0004/0005` 见该文档）；
 - **不改后端**：`POST /api/desktop/notes` 已接受客户端 UUID 与空白正文；免登录模式不调用任何服务端接口。
 
@@ -493,6 +494,6 @@ update note_local set folder_id = ''
 | 删除非空文件夹 | 请先删除子文件夹（或把子文件夹移走） |
 | 删除叶子文件夹 | 已删除，笔记已移到未分类 |
 | 免登录模式新建失败 | 显示本地保存错误（不涉及网络提示） |
-| 云端导入失败 | 保留在本地，可稍后重试 / 重试按钮（outbox） |
+| 云端导入失败 | 对话框内报错，不落本地、不改源文件；可修正后重试 |
 | 导出时笔记未缓存且离线 | 该笔记尚未缓存，请联网打开后再导出 |
 | 导出写入失败 | 无法写入目标文件，请换一个位置；不留半写文件 |

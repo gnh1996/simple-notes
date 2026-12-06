@@ -5,7 +5,7 @@ import { ref } from 'vue'
 
 import type { ThemeMode } from '../composables/useTheme'
 
-defineProps<{
+const props = defineProps<{
   session: Session | null
   status: Status | null
   /** 服务端版本；空串表示未知。 */
@@ -14,6 +14,8 @@ defineProps<{
   pending: number
   online: boolean
   sidebarOpen: boolean
+  /** 当前资料库是否在云端页签（决定「新建」的默认目标）。 */
+  cloudView: boolean
   theme: ThemeMode
   /** 正文列宽模式（§2.7.1）。 */
   widthMode: 'limited' | 'full'
@@ -61,6 +63,24 @@ function run(action: () => void): void {
   closeMenus()
   action()
 }
+
+/** 主「新建」：跟随资料库页签。 */
+function createDefault(): void {
+  if (props.cloudView) {
+    emit('new-server')
+    return
+  }
+  emit('new-local')
+}
+
+/** 显式覆盖：云端页签下新建本地，其余情况下新建到云端。 */
+function createOverride(): void {
+  if (props.cloudView) {
+    emit('new-local')
+    return
+  }
+  emit('new-server')
+}
 </script>
 
 <template>
@@ -102,16 +122,21 @@ function run(action: () => void): void {
         v-if="newMenu"
         class="absolute right-0 z-40 mt-1 w-56 rounded-lg border border-app-border bg-app-panel p-1 shadow-xl"
       >
-        <button class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg" type="button" @click="run(() => emit('new-local'))">
-          新建本地笔记 <span class="float-right text-[10px] text-app-muted">Ctrl N</span>
-        </button>
         <button
-          v-if="session"
           class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg"
           type="button"
-          @click="run(() => emit('new-server'))"
+          :title="cloudView && !online ? '离线时不能新建云端文档' : ''"
+          @click="run(createDefault)"
         >
-          新建到云端
+          {{ cloudView ? '新建云端文档' : '新建本地笔记' }} <span class="float-right text-[10px] text-app-muted">Ctrl N</span>
+        </button>
+        <button
+          v-if="cloudView || session"
+          class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg"
+          type="button"
+          @click="run(createOverride)"
+        >
+          {{ cloudView ? '新建本地笔记' : '新建到云端' }}
         </button>
         <div class="my-1 border-t border-app-border" />
         <button class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg" type="button" @click="run(() => emit('open-file'))">

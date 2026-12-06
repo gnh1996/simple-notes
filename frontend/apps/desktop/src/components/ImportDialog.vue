@@ -8,6 +8,8 @@ const props = defineProps<{
   canServer: boolean
   folders: FolderOption[]
   localFolders: FolderOption[]
+  /** 提交失败时的错误文案（父组件控制）。 */
+  submitError?: string
 }>()
 
 const emit = defineEmits<{
@@ -111,7 +113,7 @@ function cancel(): void {
           <span>
             <span class="block text-app-fg">云端（当前账号）</span>
             <span class="mt-0.5 block text-[11px] text-app-muted">
-              {{ canServer ? '创建后进入现有同步流程' : '登录后可用' }}
+              {{ canServer ? '创建后进入现有同步流程' : '登录并联网后可用' }}
             </span>
           </span>
         </label>
@@ -140,9 +142,9 @@ function cancel(): void {
       </label>
 
       <p v-if="!canServer" class="mt-3 text-[11px] text-amber-400">
-        当前未登录，只能保存为「仅本地」；登录后可同步到云端。
+        当前未登录或离线，只能保存为「仅本地」；登录并联网后可同步到云端。
       </p>
-      <p v-if="error" class="mt-3 text-[11px] text-red-400">{{ error }}</p>
+      <p v-if="error || submitError" class="mt-3 text-[11px] text-red-400">{{ error || submitError }}</p>
 
       <div class="mt-5 flex justify-end gap-2">
         <button

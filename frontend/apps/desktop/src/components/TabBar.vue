@@ -280,7 +280,7 @@ function onWheel(event: WheelEvent): void {
     <button
       class="mb-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded text-sm text-app-muted hover:bg-app-panel hover:text-app-fg"
       type="button"
-      title="新建本地笔记（Ctrl+N）"
+      title="新建笔记（Ctrl+N，跟随当前资料库页签）"
       @click="emit('new-tab')"
     >
       +

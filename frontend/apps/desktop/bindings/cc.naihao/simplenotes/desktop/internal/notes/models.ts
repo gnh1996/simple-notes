@@ -15,7 +15,7 @@ export interface CreateInput {
     "folderId": string;
 
     /**
-     * Target 为空时沿用旧行为（登录后落服务端，否则本地）；"local" 强制仅本地。
+     * Target: "local" 仅本地；"server" 纯在线（需登录 + 在线）；空值按本地处理。
      */
     "target": string;
 }

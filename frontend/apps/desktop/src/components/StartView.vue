@@ -6,10 +6,12 @@ defineProps<{
   items: LibraryItem[]
   session: Session | null
   loading: boolean
+  /** 当前资料库页签对应的新建文案。 */
+  newLabel: string
 }>()
 
 const emit = defineEmits<{
-  'new-local': []
+  'new-note': []
   'open-file': []
   'open-item': [item: LibraryItem]
   login: []
@@ -59,9 +61,9 @@ function formatTime(value: number): string {
         <button
           class="rounded-md bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-400"
           type="button"
-          @click="emit('new-local')"
+          @click="emit('new-note')"
         >
-          + 新建本地笔记
+          + {{ newLabel }}
         </button>
         <button
           class="rounded-md border border-app-border px-4 py-2 text-sm hover:bg-app-panel"

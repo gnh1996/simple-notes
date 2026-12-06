@@ -224,6 +224,171 @@ func TestCreateTargetLocalWhileLoggedIn(t *testing.T) {
 	}
 }
 
+func TestCreateServerWithoutLoginReturnsError(t *testing.T) {
+	svc := openTestNotes(t)
+	result, err := svc.Create(CreateInput{Title: "云端新建", Target: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "error" || result.Note != nil {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestCreateServerOnlineWritesSyncedRow(t *testing.T) {
+	db := openPromoteStore(t)
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/desktop/notes" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": body["id"], "title": "未命名", "content": "",
+			"folderId": nil, "tags": []string{}, "pinned": false,
+			"version": 5, "updateTime": "2026-12-06T00:00:00Z",
+		})
+	}))
+	defer server.Close()
+
+	svc := New(db, api.New(db, server.URL))
+	result, err := svc.Create(CreateInput{Kind: "NOTE", Title: "未命名", Content: "", Target: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "synced" || result.Note == nil {
+		t.Fatalf("result = %+v", result)
+	}
+	note := result.Note
+	if note.LocalOnly || note.Dirty || note.BaseVersion != 5 || note.RemoteVersion != 5 {
+		t.Fatalf("创建后状态错误: %+v", note)
+	}
+	if body["id"] != note.ID {
+		t.Fatalf("POST id = %v, want %s", body["id"], note.ID)
+	}
+	row, found, err := db.GetNote("srv:s", note.ID)
+	if err != nil || !found {
+		t.Fatalf("应写入服务端 scope: found=%v err=%v", found, err)
+	}
+	if row.Dirty || row.RemoteVersion != 5 || row.ContentLoaded != true {
+		t.Fatalf("本地行状态错误: %+v", row)
+	}
+	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
+		t.Fatalf("纯在线创建不应入 outbox: %+v", pending)
+	}
+}
+
+func TestCreateServerFailureLeavesNoRow(t *testing.T) {
+	db := openPromoteStore(t)
+	var postedID string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		postedID, _ = body["id"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"没有操作权限"}`))
+	}))
+	defer server.Close()
+
+	svc := New(db, api.New(db, server.URL))
+	result, err := svc.Create(CreateInput{Title: "会被拒绝", Target: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "error" || result.Note != nil || result.Message != "没有操作权限" {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, found, _ := db.GetNote("srv:s", postedID); found {
+		t.Fatal("失败后不应写入服务端 scope")
+	}
+	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
+		t.Fatalf("确定性失败不应入 outbox: %+v", pending)
+	}
+}
+
+func TestCreateServerOfflineLeavesNoRow(t *testing.T) {
+	db := openPromoteStore(t)
+	svc := New(db, api.New(db, "http://127.0.0.1:1"))
+
+	result, err := svc.Create(CreateInput{Title: "离线新建", Target: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "offline" || result.Note != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
+		t.Fatalf("纯在线创建失败不应入 outbox: %+v", pending)
+	}
+}
+
+func TestImportFileServerOnlineWritesSyncedRow(t *testing.T) {
+	db := openPromoteStore(t)
+	var postedID string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/desktop/notes" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		postedID, _ = body["id"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": postedID, "title": "导入", "content": "正文",
+			"folderId": nil, "tags": []string{}, "pinned": false,
+			"version": 2, "updateTime": "2026-12-06T00:00:00Z",
+		})
+	}))
+	defer server.Close()
+
+	svc := New(db, api.New(db, server.URL))
+	result, err := svc.ImportFile(ImportInput{Title: "导入", Content: "正文", Target: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "synced" || result.Note == nil || result.Note.LocalOnly {
+		t.Fatalf("result = %+v", result)
+	}
+	row, found, err := db.GetNote("srv:s", postedID)
+	if err != nil || !found || row.Dirty || row.RemoteVersion != 2 {
+		t.Fatalf("云端导入行错误: found=%v row=%+v err=%v", found, row, err)
+	}
+	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
+		t.Fatalf("纯在线导入不应入 outbox: %+v", pending)
+	}
+}
+
+func TestImportFileServerFailureLeavesNoRow(t *testing.T) {
+	db := openPromoteStore(t)
+	var postedID string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		postedID, _ = body["id"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"没有操作权限"}`))
+	}))
+	defer server.Close()
+
+	svc := New(db, api.New(db, server.URL))
+	result, err := svc.ImportFile(ImportInput{Title: "导入", Content: "正文", Target: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.State != "error" || result.Note != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, found, _ := db.GetNote("srv:s", postedID); found {
+		t.Fatal("失败后不应写入服务端 scope")
+	}
+	if pending, _ := db.PendingOutbox("srv:s"); len(pending) != 0 {
+		t.Fatalf("确定性失败不应入 outbox: %+v", pending)
+	}
+}
+
 func TestPromoteLocalMovesScopeAndCreates(t *testing.T) {
 	db, err := store.OpenAt(filepath.Join(t.TempDir(), "desktop.db"))
 	if err != nil {
@@ -249,7 +414,7 @@ func TestPromoteLocalMovesScopeAndCreates(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"version":7}`))
+		_, _ = w.Write([]byte(`{"id":"` + imported.Note.ID + `","title":"待同步","content":"正文","folderId":null,"tags":[],"pinned":false,"version":7,"updateTime":"2026-12-06T00:00:00Z"}`))
 	}))
 	defer server.Close()
 	svc = New(db, api.New(db, server.URL))
@@ -277,12 +442,12 @@ func TestPromoteLocalMovesScopeAndCreates(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("moved: found=%v err=%v", found, err)
 	}
-	if moved.Dirty || moved.BaseVersion != 7 {
+	if moved.Dirty || moved.BaseVersion != 7 || moved.Title != "待同步" || moved.Content != "正文" {
 		t.Fatalf("同步后本地状态错误: %+v", moved)
 	}
 }
 
-func TestPromoteLocalFallsBackOnServerRejection(t *testing.T) {
+func TestPromoteLocalKeepsLocalOnServerRejection(t *testing.T) {
 	db, err := store.OpenAt(filepath.Join(t.TempDir(), "desktop.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -312,18 +477,15 @@ func TestPromoteLocalFallsBackOnServerRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.State != "error" || result.Note == nil {
+	if result == nil || result.State != "error" || result.Note != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if !result.Note.LocalOnly || result.Note.FolderID != "" {
-		t.Fatalf("应回退为本地未分类: %+v", result.Note)
-	}
 	if _, found, _ := db.GetNote("srv:s", imported.Note.ID); found {
-		t.Fatal("回退后不应留在服务端 scope")
+		t.Fatal("失败后不应写入服务端 scope")
 	}
 	local, found, _ := db.GetNote("local", imported.Note.ID)
-	if !found || local.Dirty {
-		t.Fatalf("回退后的本地行错误: found=%v row=%+v", found, local)
+	if !found || local.Dirty || local.Content != "正文" {
+		t.Fatalf("失败后本地行应保持原样: found=%v row=%+v", found, local)
 	}
 }
 
@@ -384,7 +546,7 @@ func TestPromoteLocalPersistsRewrittenMediaRefs(t *testing.T) {
 		case "/desktop/media":
 			_, _ = w.Write([]byte(`{"id":"srv-att"}`))
 		case "/desktop/notes":
-			_, _ = w.Write([]byte(`{"version":3}`))
+			_, _ = w.Write([]byte(`{"id":"n1","title":"带图","content":"正文 ![a](/api/media/srv-att) 结束","folderId":null,"tags":[],"pinned":false,"version":3,"updateTime":"2026-12-06T00:00:00Z"}`))
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
@@ -421,7 +583,7 @@ func TestPromoteLocalPersistsRewrittenMediaRefs(t *testing.T) {
 	}
 }
 
-func TestPromoteLocalRestoresLocalRefsOnRejection(t *testing.T) {
+func TestPromoteLocalKeepsLocalRefsOnRejection(t *testing.T) {
 	db := openPromoteStore(t)
 	seedLocalMedia(t, db)
 
@@ -455,17 +617,17 @@ func TestPromoteLocalRestoresLocalRefsOnRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.State != "error" || result.Note == nil || !result.Note.LocalOnly {
+	if result == nil || result.State != "error" || result.Note != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if result.Note.Content != original {
-		t.Fatalf("回退后返回内容应恢复本地引用，实际: %q", result.Note.Content)
+	if _, found, _ := db.GetNote("srv:s", "n1"); found {
+		t.Fatal("失败后不应写入服务端 scope")
 	}
 	local, found, err := db.GetNote("local", "n1")
 	if err != nil || !found {
 		t.Fatalf("local: found=%v err=%v", found, err)
 	}
 	if local.Content != original {
-		t.Fatalf("回退后本地缓存应恢复本地引用，实际: %q", local.Content)
+		t.Fatalf("失败后本地缓存应保持本地引用，实际: %q", local.Content)
 	}
 }

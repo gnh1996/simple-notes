@@ -19,7 +19,7 @@ import * as store$0 from "../store/models.js";
 import * as $models from "./models.js";
 
 /**
- * Create 离线新建：本地先生成 UUID 并写入，再尝试推送；未登录时只写本地。
+ * Create 新建笔记：本地目标只写本地；云端目标纯在线创建（POST 成功后才落本地，失败不落本地）。
  */
 export function Create(input: $models.CreateInput): $CancellablePromise<$models.SaveResult | null> {
     return $Call.ByID(2191819507, input);
@@ -71,7 +71,7 @@ export function OpenCached(id: string): $CancellablePromise<store$0.NoteRow | nu
 }
 
 /**
- * PromoteLocal 把仅本地笔记迁移到服务端 scope（保留 id，替换文件夹）。
+ * PromoteLocal 把仅本地笔记同步到云端：先 POST 成功，再迁移本地行；失败保持本地不动。
  */
 export function PromoteLocal(id: string, folderID: string): $CancellablePromise<$models.SaveResult | null> {
     return $Call.ByID(1985059508, id, folderID);

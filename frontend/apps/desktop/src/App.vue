@@ -126,12 +126,14 @@ const importOpen = ref(false)
 const importTitle = ref('')
 const importSourceKey = ref('')
 const importing = ref(false)
+const importError = ref('')
 
 const promoteOpen = ref(false)
 const promoteTab = ref<DocumentTab | null>(null)
 const promoteNoteRow = ref<NoteRow | null>(null)
 const promoteFolderId = ref('')
 const promoting = ref(false)
+const promoteError = ref('')
 
 const diffOpen = ref(false)
 const listMenu = ref<{ x: number; y: number; item: LibraryItem } | null>(null)
@@ -483,7 +485,11 @@ const quickItems = computed<QuickItem[]>(() => {
 const startItems = computed(() => quickItems.value.slice(0, 10))
 
 const quickActions = computed<QuickAction[]>(() => [
-  { id: 'new-local', title: '新建本地笔记', hint: 'Ctrl N' },
+  {
+    id: 'new',
+    title: defaultCreateTarget() === 'server' ? '新建云端文档' : '新建本地笔记',
+    hint: 'Ctrl N',
+  },
   { id: 'open-file', title: '打开 Markdown 文件…', hint: 'Ctrl O' },
   { id: 'toggle-sidebar', title: sidebarOpen.value ? '收起资料库' : '展开资料库', hint: 'Ctrl B' },
   ...(!session.value ? [{ id: 'login' as const, title: '登录', hint: '' }] : []),
@@ -930,11 +936,23 @@ async function activateTab(key: string): Promise<void> {
   }
 }
 
-async function newNote(target: 'local' | 'server' = 'local'): Promise<void> {
+function defaultCreateTarget(): 'local' | 'server' {
+  return sourceFilter.value === 'server' && !!session.value ? 'server' : 'local'
+}
+
+async function newNote(target: 'local' | 'server' = defaultCreateTarget()): Promise<void> {
   if (creatingNote.value) {
     return
   }
-  const serverTarget = target === 'server' && !!session.value
+  const serverTarget = target === 'server'
+  if (serverTarget && !session.value) {
+    showError('请先登录后再新建云端文档', 'notes.create')
+    return
+  }
+  if (serverTarget && !online.value) {
+    showError('离线时不能新建云端文档，请恢复网络后重试', 'notes.create')
+    return
+  }
   const folder = serverTarget
     ? sourceFilter.value === 'server' && isServerFolder(folderId.value)
       ? folderId.value
@@ -942,21 +960,24 @@ async function newNote(target: 'local' | 'server' = 'local'): Promise<void> {
     : sourceFilter.value === 'local' && isLocalFolder(folderId.value)
       ? folderId.value
       : ''
-  if (!serverTarget) {
-    const current = activeTab.value
-    // 编辑器的 input 有防抖，判断「空白笔记」前先取实时内容，避免刚输入就提示复用空白笔记。
-    syncActiveEditorValue(current)
-    // 复用空白笔记必须要求目标文件夹一致：切换文件夹后新建要落到当前文件夹。
-    if (
-      current?.source === 'local' &&
-      !current.dirty &&
-      !current.content.trim() &&
-      current.title === '未命名' &&
-      (current.note?.folderId ?? '') === folder
-    ) {
-      message.value = '当前已是空白笔记，直接开始写作即可'
-      return
-    }
+  const kindForCreate: Kind = serverTarget ? kind.value : 'NOTE'
+  const current = activeTab.value
+  // 编辑器的 input 有防抖，判断「空白笔记」前先取实时内容，避免刚输入就提示复用空白笔记。
+  syncActiveEditorValue(current)
+  // 复用空白笔记必须要求目标一致：来源（本地 / 云端）、类型、文件夹都相同。
+  if (
+    current &&
+    current.source !== 'file' &&
+    current.note &&
+    current.note.localOnly === !serverTarget &&
+    current.note.kind === kindForCreate &&
+    !current.dirty &&
+    !current.content.trim() &&
+    current.title === '未命名' &&
+    (current.note.folderId ?? '') === folder
+  ) {
+    message.value = '当前已是空白笔记，直接开始写作即可'
+    return
   }
   if (!canOpenTab()) {
     return
@@ -966,22 +987,32 @@ async function newNote(target: 'local' | 'server' = 'local'): Promise<void> {
   error.value = ''
   try {
     const result = await NotesService.Create({
-      kind: serverTarget ? kind.value : 'NOTE',
+      kind: kindForCreate,
       title: '未命名',
       content: '',
       folderId: folder,
       target: serverTarget ? 'server' : 'local',
     })
     if (!result?.note) {
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      // 纯在线创建失败：不落本地、不打开标签，直接报错。
       showError(result?.message ?? '创建失败', 'notes.create')
       return
     }
-    const tab = addTab(tabFromNote(result.note, scopeIdForNote(result.note)))
+    const note = result.note
+    const tab = addTab(tabFromNote(note, scopeIdForNote(note)))
     tab.loaded = true
-    tab.dirty = result.state !== 'synced'
-    tab.saveState = result.state === 'synced' ? (tab.note?.localOnly ? 'saved' : 'synced') : result.state === 'offline' ? 'offline' : 'error'
-    tab.saveMessage = result.state === 'synced' ? '' : result.message
+    tab.dirty = false
+    tab.saveState = note.localOnly ? 'saved' : 'synced'
+    tab.saveMessage = ''
     activeKey.value = tab.key
+    // 创建成功后切到对应页签 / 类型 / 文件夹，保证新文档在列表里可见并自动选中。
+    keyword.value = ''
+    sourceFilter.value = note.localOnly ? 'local' : 'server'
+    kind.value = note.kind === 'POST' ? 'POST' : 'NOTE'
+    folderId.value = note.kind === 'POST' ? '' : note.folderId || UNCATEGORIZED_FOLDER
     persistTabs()
     await refreshAfterMutation()
     message.value = result.message
@@ -1259,6 +1290,7 @@ function openImportDialog(tab: DocumentTab | null = activeTab.value): void {
   }
   importSourceKey.value = tab.key
   importTitle.value = tab.file.name.replace(/\.(md|markdown)$/i, '')
+  importError.value = ''
   importOpen.value = true
 }
 
@@ -1269,6 +1301,7 @@ async function confirmImport(payload: { title: string; target: 'local' | 'server
     return
   }
   importing.value = true
+  importError.value = ''
   error.value = ''
   try {
     // 纳入管理复制的是「当前编辑器内容」，防止 Vditor input 防抖导致最后一段输入缺席。
@@ -1281,9 +1314,15 @@ async function confirmImport(payload: { title: string; target: 'local' | 'server
       sourcePath: source.file?.path ?? '',
     })
     if (!result?.note) {
-      showError(result?.message ?? '纳入管理失败', 'notes.import')
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      const message = result?.message ?? '纳入管理失败'
+      importError.value = message
+      showError(message, 'notes.import')
       return
     }
+    importError.value = ''
     const index = tabs.value.findIndex((tab) => tab.key === source.key)
     const noteTab = addTab(tabFromNote(result.note, scopeIdForNote(result.note)))
     noteTab.loaded = true
@@ -1310,6 +1349,7 @@ async function confirmImport(payload: { title: string; target: 'local' | 'server
     }
     message.value = result.message
   } catch (err) {
+    importError.value = tabErrorText(err, 'notes.import')
     setError(err, 'notes.import', '纳入管理失败')
   } finally {
     importing.value = false
@@ -1320,9 +1360,14 @@ function startPromote(tab: DocumentTab | null = activeTab.value): void {
   if (!tab?.note || !tab.note.localOnly || !session.value) {
     return
   }
+  if (!online.value) {
+    showError('离线时不能同步到云端，请恢复网络后重试', 'notes.promote')
+    return
+  }
   promoteTab.value = tab
   promoteNoteRow.value = null
   promoteFolderId.value = ''
+  promoteError.value = ''
   promoteOpen.value = true
 }
 
@@ -1330,9 +1375,14 @@ function startPromoteNote(note: NoteRow): void {
   if (!note.localOnly || !session.value) {
     return
   }
+  if (!online.value) {
+    showError('离线时不能同步到云端，请恢复网络后重试', 'notes.promote')
+    return
+  }
   promoteTab.value = findTab(tabKeyForNote(note, 'local'))
   promoteNoteRow.value = note
   promoteFolderId.value = ''
+  promoteError.value = ''
   promoteOpen.value = true
 }
 
@@ -1342,6 +1392,7 @@ async function confirmPromote(): Promise<void> {
     return
   }
   promoting.value = true
+  promoteError.value = ''
   error.value = ''
   const tab = promoteTab.value
   try {
@@ -1364,9 +1415,15 @@ async function confirmPromote(): Promise<void> {
     }
     const result = await NotesService.PromoteLocal(id, promoteFolderId.value)
     if (!result?.note) {
-      showError(result?.message ?? '同步到云端失败', 'notes.promote')
+      if (result?.state === 'offline') {
+        online.value = false
+      }
+      const message = result?.message ?? '同步到云端失败'
+      promoteError.value = message
+      showError(message, 'notes.promote')
       return
     }
+    promoteError.value = ''
     if (tab) {
       const previousKey = tab.key
       tab.note = noteMetaFromRow(result.note, session.value?.scopeId ?? 'local')
@@ -1387,13 +1444,14 @@ async function confirmPromote(): Promise<void> {
     }
     promoteOpen.value = false
     if (result.note && !result.note.localOnly) {
-      folderId.value = ''
+      folderId.value = result.note.folderId || UNCATEGORIZED_FOLDER
       keyword.value = ''
       sourceFilter.value = 'server'
     }
     await refreshAfterMutation()
     message.value = result.message
   } catch (err) {
+    promoteError.value = tabErrorText(err, 'notes.promote')
     setError(err, 'notes.promote', '同步到云端失败')
   } finally {
     promoting.value = false
@@ -2241,8 +2299,8 @@ async function openQuickItem(item: QuickItem): Promise<void> {
 function onQuickAction(id: QuickAction['id']): void {
   quickOpen.value = false
   switch (id) {
-    case 'new-local':
-      void newNote('local')
+    case 'new':
+      void newNote()
       break
     case 'open-file':
       void openFileDialog()
@@ -2576,7 +2634,7 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (key === 'n') {
     event.preventDefault()
-    void newNote('local')
+    void newNote()
     return
   }
   if (key === 'b') {
@@ -2746,6 +2804,7 @@ function updateOnline(): void {
       :pending="pendingOutbox"
       :online="online"
       :sidebar-open="sidebarOpen"
+      :cloud-view="sourceFilter === 'server' && !!session"
       :theme="themeMode"
       :width-mode="editorWidthMode"
       @toggle-sidebar="toggleSidebar"
@@ -2793,7 +2852,7 @@ function updateOnline(): void {
             @update:folder-id="selectFolder"
             @update:keyword="keyword = $event"
             @select="selectItem"
-            @new-note="newNote('local')"
+            @new-note="newNote()"
             @open-file="openFileDialog()"
             @new-folder="createFolder"
             @toggle-folder="toggleFolder"
@@ -2822,7 +2881,7 @@ function updateOnline(): void {
           :active-key="activeKey"
           @select="activateTab"
           @close="requestCloseTab"
-          @new-tab="newNote('local')"
+          @new-tab="newNote()"
           @close-others="requestCloseOthers"
           @close-right="requestCloseRight"
           @close-all="requestCloseAll"
@@ -2833,7 +2892,8 @@ function updateOnline(): void {
           :items="startItems"
           :session="session"
           :loading="loadingRestore"
-          @new-local="newNote('local')"
+          :new-label="defaultCreateTarget() === 'server' ? '新建云端文档' : '新建本地笔记'"
+          @new-note="newNote()"
           @open-file="openFileDialog()"
           @open-item="selectItem"
           @login="openLogin"
@@ -2894,9 +2954,10 @@ function updateOnline(): void {
     <ImportDialog
       :open="importOpen"
       :default-title="importTitle"
-      :can-server="!!session"
+      :can-server="!!session && online"
       :folders="serverFolderOptions"
       :local-folders="localFolderOptions"
+      :submit-error="importError"
       @confirm="confirmImport"
       @cancel="importOpen = false"
     />
@@ -2927,6 +2988,7 @@ function updateOnline(): void {
             <option v-for="folder in serverFolderOptions" :key="folder.id" :value="folder.id">{{ folder.label }}</option>
           </select>
         </label>
+        <p v-if="promoteError" class="mt-3 text-[11px] text-red-400">{{ promoteError }}</p>
         <div class="mt-5 flex justify-end gap-2">
           <button class="rounded border border-app-border px-3 py-1.5 text-xs hover:bg-app-bg" type="button" @click="promoteOpen = false">
             取消

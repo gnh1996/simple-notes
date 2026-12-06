@@ -362,6 +362,45 @@ func (s *Store) SaveNoteDetail(scopeID string, row NoteRow, tagsJSON, hash strin
 	return err
 }
 
+// UpsertNoteFromServer 用服务端创建 / 详情响应写入一条已同步行（云端新建纯在线）。
+// 行在本地不存在时插入，存在时（例如 409 对齐）覆盖为服务端状态。
+func (s *Store) UpsertNoteFromServer(scopeID string, row NoteRow, tagsJSON, hash string) error {
+	updatedAt := row.UpdatedAt
+	if updatedAt == 0 {
+		updatedAt = time.Now().UnixMilli()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO note_local
+			(scope_id, id, kind, title, content, content_loaded, folder_id, pinned,
+			 publish_status, tags_json, has_unpublished_changes,
+			 remote_version, base_version, local_hash, base_hash,
+			 dirty, deleted, remote_deleted, updated_at, synced_at)
+		VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+		ON CONFLICT(scope_id, id) DO UPDATE SET
+			kind                    = excluded.kind,
+			title                   = excluded.title,
+			content                 = excluded.content,
+			content_loaded          = 1,
+			folder_id               = excluded.folder_id,
+			pinned                  = excluded.pinned,
+			publish_status          = excluded.publish_status,
+			tags_json               = excluded.tags_json,
+			has_unpublished_changes = excluded.has_unpublished_changes,
+			remote_version          = excluded.remote_version,
+			base_version            = excluded.base_version,
+			local_hash              = excluded.local_hash,
+			base_hash               = excluded.base_hash,
+			dirty                   = 0,
+			deleted                 = 0,
+			remote_deleted          = 0,
+			updated_at              = excluded.updated_at,
+			synced_at               = excluded.synced_at
+	`, scopeID, row.ID, row.Kind, row.Title, row.Content, nullable(row.FolderID),
+		boolInt(row.Pinned), nullable(row.PublishStatus), tagsJSON, boolInt(row.HasUnpublishedChanges),
+		row.RemoteVersion, row.BaseVersion, hash, hash, updatedAt, time.Now().UnixMilli())
+	return err
+}
+
 // InsertNoteLocal 离线新建：正文、hash、dirty 一次写入，版本从 0 开始。
 func (s *Store) InsertNoteLocal(scopeID string, row NoteRow, tagsJSON, hash string) error {
 	_, err := s.db.Exec(`
@@ -649,30 +688,57 @@ func (s *Store) DeleteNoteLocal(scopeID, id string) error {
 
 // MoveNoteScope 把一条纯本地笔记迁移到服务端 scope（保留 id，替换文件夹）。
 func (s *Store) MoveNoteScope(fromScope, toScope, id, folderID string) error {
-	return s.moveNoteScope(fromScope, toScope, id, folderID, nil, "")
-}
-
-// MoveNoteScopeWithContent 迁移 scope 的同时写入改写后的正文与 hash（同一次 UPDATE）。
-// 用于「同步到云端」：图片引用会从 local-media 改写为服务端 URL，必须与 scope 一起落库，
-// 否则本地缓存会继续返回旧引用，后续保存也会把旧引用重新推回服务端。
-func (s *Store) MoveNoteScopeWithContent(fromScope, toScope, id, folderID, content, hash string) error {
-	return s.moveNoteScope(fromScope, toScope, id, folderID, &content, hash)
-}
-
-func (s *Store) moveNoteScope(fromScope, toScope, id, folderID string, content *string, hash string) error {
-	query := `
+	result, err := s.db.Exec(`
 		UPDATE note_local
-		   SET scope_id = ?, folder_id = ?, dirty = 1, updated_at = ?`
-	args := []any{toScope, nullable(folderID), time.Now().UnixMilli()}
-	if content != nil {
-		query += `, content = ?, content_loaded = 1, local_hash = ?`
-		args = append(args, *content, hash)
+		   SET scope_id = ?, folder_id = ?, dirty = 1, updated_at = ?
+		 WHERE scope_id = ? AND id = ?
+	`, toScope, nullable(folderID), time.Now().UnixMilli(), fromScope, id)
+	if err != nil {
+		return err
 	}
-	query += `
-		 WHERE scope_id = ? AND id = ?`
-	args = append(args, fromScope, id)
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
 
-	result, err := s.db.Exec(query, args...)
+// MoveNoteScopeFromServer 把本地笔记迁移到服务端 scope，并写入服务端返回的字段与同步基线
+// （纯在线「同步到云端」：POST 成功后再迁移，失败保持本地不动）。
+func (s *Store) MoveNoteScopeFromServer(fromScope, toScope, id string, row NoteRow, tagsJSON, hash string) error {
+	updatedAt := row.UpdatedAt
+	if updatedAt == 0 {
+		updatedAt = time.Now().UnixMilli()
+	}
+	result, err := s.db.Exec(`
+		UPDATE note_local SET
+			scope_id               = ?,
+			kind                   = ?,
+			title                  = ?,
+			content                = ?,
+			content_loaded         = 1,
+			folder_id              = ?,
+			pinned                 = ?,
+			publish_status         = ?,
+			tags_json              = ?,
+			has_unpublished_changes = ?,
+			remote_version         = ?,
+			base_version           = ?,
+			local_hash             = ?,
+			base_hash              = ?,
+			dirty                  = 0,
+			deleted                = 0,
+			remote_deleted         = 0,
+			updated_at             = ?,
+			synced_at              = ?
+		 WHERE scope_id = ? AND id = ?
+	`, toScope, row.Kind, row.Title, row.Content, nullable(row.FolderID), boolInt(row.Pinned),
+		nullable(row.PublishStatus), tagsJSON, boolInt(row.HasUnpublishedChanges),
+		row.RemoteVersion, row.BaseVersion, hash, hash, updatedAt, time.Now().UnixMilli(),
+		fromScope, id)
 	if err != nil {
 		return err
 	}

@@ -13,7 +13,7 @@ export interface QuickItem {
 }
 
 export interface QuickAction {
-  id: 'new-local' | 'open-file' | 'toggle-sidebar' | 'login'
+  id: 'new' | 'open-file' | 'toggle-sidebar' | 'login'
   title: string
   hint?: string
 }
