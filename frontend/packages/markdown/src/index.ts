@@ -33,6 +33,9 @@ export const vditorMarkdown = {
   sub: true,
 } as const
 
+/** `fillWidth` 时用的等效「无上限」宽度：远大于任何窗口，让 Vditor 只保留最小内边距。 */
+const UNBOUNDED_PREVIEW_WIDTH = 100_000
+
 export const vditorHljs = {
   enable: true,
   lineNumber: false,
@@ -106,6 +109,13 @@ export interface EditorSetup {
   toolbar?: readonly string[]
   /** 是否显示 Vditor 右下角计数器；默认显示，桌面端关闭（字数由状态栏承担）。 */
   counter?: boolean
+  /**
+   * 关闭 Vditor 自带的正文最大宽度（默认 800px，靠左右内边距居中）。
+   *
+   * 桌面端由 `DocumentView` 的宽度模式（限宽 / 全宽）决定列宽，若保留 Vditor 的
+   * 800px 上限，全宽只会把卡片撑宽而正文仍停在 800px（且切换列宽不会重算内边距）。
+   */
+  fillWidth?: boolean
 }
 
 export function createEditorOptions(setup: EditorSetup): VditorEditorOptions {
@@ -123,6 +133,8 @@ export function createEditorOptions(setup: EditorSetup): VditorEditorOptions {
     counter: { enable: setup.counter ?? true, type: 'text' },
     preview: {
       delay: 200,
+      // `fillWidth` 时给一个大于任何窗口的值，让 Vditor 的居中内边距退化成最小 35px。
+      ...(setup.fillWidth ? { maxWidth: UNBOUNDED_PREVIEW_WIDTH } : {}),
       hljs: {
         ...vditorHljs,
         style: setup.theme === 'dark' ? 'github-dark' : 'github',

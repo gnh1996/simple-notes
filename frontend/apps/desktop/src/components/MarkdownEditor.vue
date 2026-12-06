@@ -166,6 +166,9 @@ function create(): void {
       uploadAccept: 'image/png,image/jpeg,image/gif,image/webp,image/avif',
       uploadMax: 20 * 1024 * 1024,
       uploadMultiple: true,
+      // 桌面端正文列宽由 `DocumentView` 的宽度模式控制（限宽 960 / 全宽），
+      // 关闭 Vditor 内置的 800px 居中，否则全宽只会加内边距、正文不变宽。
+      fillWidth: true,
       // 桌面端正文窄（1180 + 资料库时约 738px），用精简单行工具栏避免换行；
       // 字数只在状态栏显示一次，编辑器不再挂计数器。
       toolbar: compactEditorToolbar,
