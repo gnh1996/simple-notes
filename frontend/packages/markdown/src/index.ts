@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify'
 import type Vditor from 'vditor'
+import { normalizeListTab } from './list-tab'
 
 /** Vditor 编辑器选项（从 Vditor 构造器推导，避免复制一份类型）。 */
 export type VditorEditorOptions = NonNullable<ConstructorParameters<typeof Vditor>[1]>
@@ -109,6 +110,8 @@ export interface EditorSetup {
   toolbar?: readonly string[]
   /** 是否显示 Vditor 右下角计数器；默认显示，桌面端关闭（字数由状态栏承担）。 */
   counter?: boolean
+  /** 按键回调；默认已包含列表 Tab 缩进修正，传参时两者都会执行。 */
+  keydown?: (event: KeyboardEvent) => void
   /**
    * 关闭 Vditor 自带的正文最大宽度（默认 800px，靠左右内边距居中）。
    *
@@ -148,6 +151,12 @@ export function createEditorOptions(setup: EditorSetup): VditorEditorOptions {
 
   if (setup.onInput) {
     options.input = setup.onInput
+  }
+
+  options.keydown = (event) => {
+    // 先于 Vditor 自身的列表 Tab 处理执行（v4.0.1 只在首字符 / 有选区时缩进）。
+    normalizeListTab(event)
+    setup.keydown?.(event)
   }
 
   if (setup.toolbar) {

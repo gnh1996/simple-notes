@@ -14,6 +14,7 @@ pnpm workspace：`apps/admin`（管理端）+ `apps/blog`（博客 runtime）+ `
 - 博客前台：**Lute**（`@simple-notes/markdown` 的 `createPreviewOptions` + `renderToElement`，`method.min.js` 不打包完整编辑器）
 - 单一语义源：`packages/markdown/src/index.ts` 的 `vditorMarkdown`；admin / blog 禁止另写配置
 - **编辑器渲染层修正共用**：`packages/markdown/src/vditor.css`（工具栏气泡向下展开、表格恢复标准布局并允许换行）与 `packages/markdown/src/table-resize.ts`（`TableColumnResize`，会话级列宽）由 admin / desktop 共同引用；改表格 / 气泡样式只改这一份，禁止在单端另写
+- **列表 Tab**：Vditor 4.0.1 只在列表首字符 / 有选区时缩进，`packages/markdown/src/list-tab.ts` 在 `createEditorOptions` 里统一补齐（光标临时对齐到首字符，缩进后恢复原偏移）；admin / desktop 禁止另写列表 Tab 键盘处理
 - **表格列宽是会话级视图**：拖表头边界只写渲染层（`table-layout: fixed` + 首行单元格 inline style），不写正文 / 不同步 / 切换内容即还原；禁止改成写入 Markdown（GFM 无列宽语法，插入 `<colgroup>` 会让 Lute 直接丢掉整张表格）。`MarkdownEditor` 暴露 `getTableColumnWidths()` 供导出复用
 - 安全：`sanitizeHtml()`（DOMPurify）在所有 `innerHTML` 前执行；Vditor 预览 `transform` + paste 清洗；Lute `sanitize: true` 保留
 - 资源：`pnpm sync:vditor` 裁剪复制到 `public/vditor`（Lute / hljs / KaTeX / Mermaid / icons / i18n / 内容主题）；禁止公共 CDN
