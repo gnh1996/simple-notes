@@ -68,7 +68,7 @@ public class AuthController {
     }
 
     /**
-     * 限流计数的来源标识。直连时取 remoteAddr；反向代理部署（docs/deployment-selfhosted.md）时由
+     * 限流计数的来源标识。直连时取 remoteAddr；反向代理部署（docs/deployment-topology.md）时由
      * {@code server.forward-headers-strategy=framework} 从 X-Forwarded-For 还原真实客户端
      * （nginx 覆盖写入，不信任客户端自带的头；app 端口只对 VPN 开放）。
      */

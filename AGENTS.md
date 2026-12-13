@@ -24,7 +24,7 @@
 | `docs/desktop-layout.md` | 桌面端布局与文档工作台（已实现，Windows）：默认全宽编辑 + 可收起推挤式资料库、统一文档多标签、`Ctrl+K` 快速打开、启动恢复与本地优先 |
 | `docs/desktop-diagnostics.md` | 桌面端错误处理与运行日志（已实现）：错误分层、网络失败降级、详情弹层、结构化日志 / 轮转 / 脱敏、诊断入口 |
 | `docs/deployment.md` | 部署（Docker 一键 / 拆分）：单镜像组成、数据目录、备份恢复、外部数据库、TLS 与边界 |
-| `docs/deployment-selfhosted.md` | 自用双机部署（香港 nginx 静态 + 反代 / 腾讯云 app+db / WireGuard）：首次初始化、发布迭代、备份回滚与资源预算 |
+| `docs/deployment-topology.md` | 边缘反代 + 私网回源的部署形态：职责边界、与单机形态的选择依据、反代四约束、容量公式、发布回滚与排障 |
 | `docs/release.md` | 发版与版本确定：git tag 唯一来源、构建注入、发版流程与校验 |
 | 各端 `README.md` | 目录结构、命令与端内细节（命令以此为准，`docs/` 不复述参数） |
 | 各端 `AGENTS.md` | 端内专属规则（探索到对应目录时自动加载） |

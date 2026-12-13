@@ -1,8 +1,7 @@
 server:
-  # 反向代理部署（香港 nginx → WireGuard → app）：
-  # 由框架级 ForwardedHeaderFilter 从 X-Forwarded-For 还原真实客户端，
-  # request.getRemoteAddr() 不再是代理地址（登录限流按客户端 IP 计数）。
-  # 只允许受信代理访问 app 端口（腾讯云绑定 10.8.0.2），见 docs/deployment-selfhosted.md。
+  # 部署在反向代理 / 私网回源之后时，由框架级 ForwardedHeaderFilter 从 X-Forwarded-For
+  # 还原真实客户端，request.getRemoteAddr() 不再是代理地址（登录限流按客户端 IP 计数）。
+  # 前提：app 端口只对受信代理开放、不直接暴露公网，见 docs/deployment-topology.md §4.4。
   forward-headers-strategy: framework
 
 spring:

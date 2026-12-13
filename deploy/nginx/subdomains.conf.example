@@ -1,18 +1,18 @@
-# 自用双机部署 nginx 示例（docs/deployment-selfhosted.md）
+# 双机分离部署 nginx 示例（docs/deployment-topology.md）
 #
-# 香港服务器：admin 静态 + 两个子域反代；app 在腾讯云，经 WireGuard 访问。
+# 边缘机：admin 静态 + 两个子域反代；app 在另一台主机，经覆盖网络（VPN）访问。
 # 使用前替换：
 #   __ADMIN_HOST__      simple-notes.example.com
 #   __BLOG_HOST__       blog.example.com
-#   __APP_UPSTREAM__    10.8.0.2:8081（WireGuard 对端 app）
-#   __ADMIN_CERT_FILE__ /root/cert/le/simple-notes.example.com/fullchain.pem
-#   __ADMIN_KEY_FILE__  /root/cert/le/simple-notes.example.com/key.pem
-#   __BLOG_CERT_FILE__  /root/cert/le/blog.example.com/fullchain.pem
-#   __BLOG_KEY_FILE__   /root/cert/le/blog.example.com/key.pem
+#   __APP_UPSTREAM__    <app 私网地址>:8081（覆盖网络对端）
+#   __ADMIN_CERT_FILE__ /etc/nginx/certs/simple-notes.example.com/fullchain.pem
+#   __ADMIN_KEY_FILE__  /etc/nginx/certs/simple-notes.example.com/key.pem
+#   __BLOG_CERT_FILE__  /etc/nginx/certs/blog.example.com/fullchain.pem
+#   __BLOG_KEY_FILE__   /etc/nginx/certs/blog.example.com/key.pem
 #
 # 放入 /etc/nginx/conf.d/simple-notes.conf，然后 nginx -t && systemctl reload nginx。
-# 前提：橙云时启用 cloudflare-realip.conf（$remote_addr 才是真实访客 IP）；
-#       app 端口只对 VPN 开放，nginx 覆盖写入 X-Forwarded-For。
+# 前提：经 CDN 时启用 realip 配置（$remote_addr 才是真实访客 IP）；
+#       app 端口只对覆盖网络开放，nginx 覆盖写入 X-Forwarded-For。
 
 upstream simple_notes_app {
     server __APP_UPSTREAM__;
