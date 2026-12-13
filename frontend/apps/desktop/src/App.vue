@@ -145,7 +145,7 @@ const { mode: themeMode, isDark, setMode: setThemeMode } = useTheme()
 const editorTheme = computed<'light' | 'dark'>(() => (isDark.value ? 'dark' : 'light'))
 const activeTab = computed(() => tabs.value.find((tab) => tab.key === activeKey.value) ?? null)
 /** 当前文档区（单编辑器实例）；保存 / 切换 / 同步前读取编辑器实时内容。 */
-const documentRef = ref<{ getValue: () => string } | null>(null)
+const documentRef = ref<{ getValue: () => string; pasteText: (text: string) => boolean } | null>(null)
 const unsaved = computed(() => tabs.value.some((tab) => tab.dirty || tab.saveState === 'saving'))
 const windowTitle = computed(() => {
   const tab = activeTab.value
@@ -2469,6 +2469,10 @@ async function pasteInto(state: TextMenuState): Promise<void> {
     const end = element.selectionEnd ?? state.input?.end ?? start
     element.setRangeText(text, start, end, 'end')
     element.dispatchEvent(new Event('input', { bubbles: true }))
+    return
+  }
+  // 编辑器内：走 Vditor 的 paste 管线，和 Ctrl+V 一样按 Markdown 解析。
+  if (isEditorTarget(element) && documentRef.value?.pasteText(text)) {
     return
   }
   try {

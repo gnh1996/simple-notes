@@ -263,6 +263,39 @@ function onPaste(event: ClipboardEvent): void {
   }
 }
 
+/**
+ * 右键菜单的「粘贴」只有纯文本（来自 Go 剪贴板），这里合成 paste 事件复用 Vditor
+ * 的粘贴管线：与 Ctrl+V 一样按 Markdown 解析、清洗并计入撤销栈，而不是用 insertText
+ * 直接插入字面量。返回 false 时由调用方回退到普通文本插入。
+ */
+function pasteText(text: string): boolean {
+  if (!ready || !editor) {
+    return false
+  }
+  const data = new DataTransfer()
+  data.setData('text/plain', text)
+  const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+  if (!event.clipboardData) {
+    // 极少数环境不支持合成 clipboardData：退化为 Vditor 的 Markdown 插入。
+    editor.insertMD(text)
+    return true
+  }
+  // 真实粘贴的 event.target 是光标所在的最内层元素（代码块 / 段落），
+  // Vditor 依赖它判断「粘贴在代码位置」等分支，这里保持一致。
+  const anchor = window.getSelection()?.anchorNode
+  const caret = anchor instanceof HTMLElement ? anchor : anchor?.parentElement
+  const target =
+    (caret && host.value?.contains(caret) ? caret : null) ??
+    (host.value?.querySelector('.vditor-ir .vditor-reset, .vditor-wysiwyg .vditor-reset, .vditor-sv') as
+      | HTMLElement
+      | null)
+  if (!target) {
+    return false
+  }
+  target.dispatchEvent(event)
+  return true
+}
+
 // 供导出（后续 PDF / 打印）复用：当前文档手动调整过的表格列宽（百分比，按表格序号）。
 // 会话态数据，只存在编辑器的渲染层，getValue() / Markdown 正文不受影响。
 defineExpose({
@@ -275,6 +308,7 @@ defineExpose({
       scrollEl.scrollTop = top
     }
   },
+  pasteText,
 })
 </script>
 

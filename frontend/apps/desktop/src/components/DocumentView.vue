@@ -44,11 +44,13 @@ const emit = defineEmits<{
 }>()
 
 const menuOpen = ref(false)
-const markdownEditor = ref<{ getValue: () => string } | null>(null)
+const markdownEditor = ref<{ getValue: () => string; pasteText?: (text: string) => boolean } | null>(null)
 
 // App 层在保存 / 切换 / 同步前读取编辑器实时内容（Vditor input 有 undoDelay 防抖）。
 defineExpose({
   getValue: () => markdownEditor.value?.getValue() ?? props.tab.content,
+  /** 右键菜单粘贴：交给 Vditor 的 paste 管线（与 Ctrl+V 同语义）。 */
+  pasteText: (text: string) => markdownEditor.value?.pasteText?.(text) ?? false,
 })
 
 const mediaContext = computed(() => {
