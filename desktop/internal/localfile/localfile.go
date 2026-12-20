@@ -217,7 +217,12 @@ func (s *Service) Save(input SaveFileInput) (*SaveFileResult, error) {
 		}, nil
 	}
 
-	data := encodeContent(input.Content, current.LineEnding, current.BOM)
+	content := input.Content
+	// IR 编辑器会整篇重排表格；未改动单元格的表格恢复磁盘原文（只在本端未检测到外部修改时做）。
+	if !input.Force && input.ExpectedHash != "" && current.Hash == input.ExpectedHash {
+		content = preserveUnchangedTables(current.Content, content)
+	}
+	data := encodeContent(content, current.LineEnding, current.BOM)
 	if len(data) > maxFileSize {
 		return nil, fmt.Errorf("内容超过 %d MB，无法保存", maxFileSize>>20)
 	}
