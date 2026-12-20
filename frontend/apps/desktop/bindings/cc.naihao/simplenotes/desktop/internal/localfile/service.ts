@@ -36,10 +36,32 @@ export function ExportMarkdown(input: $models.ExportInput): $CancellablePromise<
 }
 
 /**
+ * ListDir 懒加载一层目录：只返回目录与 Markdown 文件元数据，不读正文。
+ * subPath 必须是相对根的路径；根必须来自 OpenFolderDialog / ListRoots。
+ */
+export function ListDir(rootPath: string, subPath: string): $CancellablePromise<$models.DirListing | null> {
+    return $Call.ByID(1165159102, rootPath, subPath);
+}
+
+/**
+ * ListRoots 返回最近打开的磁盘根，并重建本次会话的路径白名单。
+ */
+export function ListRoots(): $CancellablePromise<$models.FolderRoot[] | null> {
+    return $Call.ByID(3934812624);
+}
+
+/**
  * OpenDialog 打开文件对话框；用户取消时返回 nil。
  */
 export function OpenDialog(): $CancellablePromise<$models.LocalFile | null> {
     return $Call.ByID(776819479);
+}
+
+/**
+ * OpenFolderDialog 选择磁盘目录并登记为已打开的根；用户取消时返回 nil。
+ */
+export function OpenFolderDialog(): $CancellablePromise<$models.FolderRoot | null> {
+    return $Call.ByID(3510760235);
 }
 
 /**
@@ -68,6 +90,13 @@ export function Recent(): $CancellablePromise<$models.RecentFile[] | null> {
  */
 export function RemoveRecent(path: string): $CancellablePromise<void> {
     return $Call.ByID(1347316328, path);
+}
+
+/**
+ * RemoveRoot 移除一条磁盘根记录；只接受已登记的根。
+ */
+export function RemoveRoot(path: string): $CancellablePromise<void> {
+    return $Call.ByID(1023166423, path);
 }
 
 /**

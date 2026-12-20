@@ -7,8 +7,11 @@ export {
 };
 
 export type {
+    DirListing,
     ExportInput,
     ExportResult,
+    FolderEntry,
+    FolderRoot,
     LocalFile,
     RecentFile,
     SaveAsInput,

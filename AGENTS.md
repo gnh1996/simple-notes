@@ -19,7 +19,7 @@
 | `docs/ai.md` | AI 能力（文章摘要：可选性、单轮无状态调用、输入保护、输出裁剪、失败语义；已实现） |
 | `docs/desktop-sync.md` | 桌面端同步设计（M0–M4 已实现）：本地优先 + 懒加载 manifest、`version` 修订号与本地 hash、整篇冲突 + diff、云端命令纯在线（离线 = 云端只读 + 本地可写）、账号隔离 |
 | `docs/desktop-local-schema.md` | 桌面端本地库结构演进（SQLite schema 迁移，S1 / S2 已实现、S3 协议握手待触发）：`user_version` 版本轴、有序迁移与老库桥接、备份与降级检测、与后端 API 契约版本的关系 |
-| `docs/desktop-local-file.md` | 桌面端本地 Markdown（临时编辑 / 多标签 / 文件夹树已实现，Windows）：打开文件=临时编辑、免登录本地笔记、最近打开、纳入管理、导出 Markdown；多标签 / 独立未保存 / 标签恢复；本地与云端文件夹两棵独立树；术语统一为「云端」 |
+| `docs/desktop-local-file.md` | 桌面端本地 Markdown（临时编辑 / 多标签 / 文件夹树已实现，Windows）：打开文件=临时编辑、免登录本地笔记、最近打开、纳入管理、导出 Markdown；多标签 / 独立未保存 / 标签恢复；本地与云端文件夹两棵独立树；磁盘文件夹浏览（懒加载、`recent_folder`）；术语统一为「云端」 |
 | `docs/desktop-media.md` | 桌面端图片（已实现，Windows）：文件 / 本地 / 云端三种插图、`<stem>.assets`、本地媒体库、`/__media` 导入与预览、媒体上传 `/api/desktop/media`、导出 / 同步改写 |
 | `docs/desktop-layout.md` | 桌面端布局与文档工作台（已实现，Windows）：默认全宽编辑 + 可收起推挤式资料库、统一文档多标签、`Ctrl+K` 快速打开、启动恢复与本地优先 |
 | `docs/desktop-diagnostics.md` | 桌面端错误处理与运行日志（已实现）：错误分层、网络失败降级、详情弹层、结构化日志 / 轮转 / 脱敏、诊断入口 |

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -102,11 +103,16 @@ type Service struct {
 	media   MediaHooks
 	unsaved atomic.Bool
 	closing atomic.Bool
+
+	// roots 是本次会话已打开的磁盘文件夹（规范化绝对路径）。
+	// ListDir 只接受这里登记过的根，避免前端请求任意路径。
+	rootsMu sync.RWMutex
+	roots   map[string]struct{}
 }
 
 // New 创建本地文件服务。
 func New(db *store.Store, hooks ...MediaHooks) *Service {
-	service := &Service{db: db}
+	service := &Service{db: db, roots: make(map[string]struct{})}
 	if len(hooks) > 0 {
 		service.media = hooks[0]
 	}
@@ -137,13 +143,30 @@ func (s *Service) OpenDialog() (*LocalFile, error) {
 		AddFilter("Markdown", "*.md;*.markdown").
 		SetTitle("打开 Markdown 文件").
 		PromptForSingleSelection()
-	if err != nil {
+	path, err = normalizeDialogResult(path, err)
+	if err != nil || path == "" {
 		return nil, err
 	}
-	if strings.TrimSpace(path) == "" {
-		return nil, nil
-	}
 	return s.OpenPath(path)
+}
+
+// normalizeDialogResult 统一对话框结果：取消（空路径或平台取消错误）按无选择处理，不当作失败。
+func normalizeDialogResult(path string, err error) (string, error) {
+	if err != nil {
+		if isDialogCancelled(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil
+	}
+	return path, nil
+}
+
+func isDialogCancelled(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "cancel")
 }
 
 // OpenPath 读取并校验指定路径（拖拽 / 最近打开 / 系统入口）。
@@ -300,11 +323,9 @@ func (s *Service) saveDialog(defaultName string) (string, error) {
 		AddFilter("Markdown", "*.md;*.markdown").
 		SetFilename(defaultMarkdownName(defaultName)).
 		PromptForSingleSelection()
-	if err != nil {
+	path, err = normalizeDialogResult(path, err)
+	if err != nil || path == "" {
 		return "", err
-	}
-	if strings.TrimSpace(path) == "" {
-		return "", nil
 	}
 	if filepath.Ext(path) == "" {
 		path += ".md"

@@ -5,7 +5,7 @@ import { Service as NotesService } from '../bindings/cc.naihao/simplenotes/deskt
 import { Service as FoldersService } from '../bindings/cc.naihao/simplenotes/desktop/internal/folders'
 import { Service as LocalFileService } from '../bindings/cc.naihao/simplenotes/desktop/internal/localfile'
 import { Service as MediaService } from '../bindings/cc.naihao/simplenotes/desktop/internal/media'
-import type { LocalFile, RecentFile } from '../bindings/cc.naihao/simplenotes/desktop/internal/localfile/models'
+import type { FolderEntry, FolderRoot, LocalFile, RecentFile } from '../bindings/cc.naihao/simplenotes/desktop/internal/localfile/models'
 import type { FolderRow, NoteRow } from '../bindings/cc.naihao/simplenotes/desktop/internal/store/models'
 import { Service as SyncService } from '../bindings/cc.naihao/simplenotes/desktop/internal/syncsvc'
 import { Service as SystemService } from '../bindings/cc.naihao/simplenotes/desktop/internal/system'
@@ -42,6 +42,7 @@ import {
 import type { LibraryFilter, LibraryItem } from './types/library'
 import type { ContextMenuItem } from './types/context-menu'
 import type { FolderNode, FolderOption } from './types/folders'
+import type { FolderTreeNode } from './types/file-folder'
 import type { QuickAction, QuickItem } from './types/quick'
 import { describeError, type ErrorKind } from './lib/errors'
 import { log, logError } from './lib/logger'
@@ -96,6 +97,17 @@ const folders = ref<FolderRow[]>([])
 const notes = ref<NoteRow[]>([])
 const quickNotes = ref<NoteRow[]>([])
 const recent = ref<RecentFile[]>([])
+const folderRoots = ref<FolderRoot[]>([])
+const folderRoot = ref('')
+const folderListings = ref<Record<string, FolderEntry[]>>({})
+const folderLimits = ref<Record<string, { truncated: boolean; depthLimited: boolean }>>({})
+const folderExpanded = ref<Set<string>>(new Set())
+const folderLoadingPaths = ref<Set<string>>(new Set())
+const folderErrors = ref<Record<string, string>>({})
+const folderPreferredRoot = ref('')
+// 每个目录最近的加载序号：切根 / 刷新后丢弃过期响应，避免旧请求写回缓存或清掉新请求的 loading。
+const folderLoadTokens = new Map<string, number>()
+let folderLoadSeq = 0
 const tabs = ref<DocumentTab[]>([])
 const activeKey = ref('')
 const syncing = ref(false)
@@ -350,7 +362,7 @@ function folderPath(id: string): string {
 }
 
 const displayFolders = computed<FolderNode[]>(() => {
-  if (sourceFilter.value === 'file') {
+  if (sourceFilter.value === 'file' || sourceFilter.value === 'folder') {
     return []
   }
   // 文章没有文件夹语义：类型为文章时不展示文件夹列。
@@ -448,7 +460,124 @@ const libraryItems = computed<LibraryItem[]>(() => {
       .map(fileItem)
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
+  if (sourceFilter.value === 'folder') {
+    return []
+  }
   return notes.value.map(noteItem)
+})
+
+const openTabKeys = computed(() => tabs.value.map((tab) => tab.key))
+const dirtyTabKeys = computed(() => tabs.value.filter((tab) => tab.dirty).map((tab) => tab.key))
+const activeFolderRoot = computed(() => folderRoots.value.find((root) => root.path === folderRoot.value) ?? null)
+const folderExists = computed(() => activeFolderRoot.value?.exists ?? false)
+const folderError = computed(() => folderErrors.value[folderRoot.value] ?? '')
+const folderLoading = computed(() => folderLoadingPaths.value.has(folderRoot.value))
+
+/** 相对指定根的路径；列表展示与 ListDir 的 subPath 都用它（显式传根，避免异步期间根切换后算错）。 */
+function folderRelative(root: string, path: string): string {
+  if (!root) {
+    return path
+  }
+  return path.slice(root.length).replace(/^[\\/]+/, '')
+}
+
+function folderUnderRoot(root: string, path: string): boolean {
+  if (path === root) {
+    return true
+  }
+  const separator = root.includes('\\') ? '\\' : '/'
+  const prefix = root.endsWith(separator) ? root : `${root}${separator}`
+  return path.startsWith(prefix)
+}
+
+function folderPseudo(path: string, name: string, depth: number, message?: string): FolderTreeNode {
+  return {
+    path,
+    name,
+    isDir: false,
+    size: 0,
+    mtimeMs: 0,
+    tooLarge: false,
+    depth,
+    expanded: false,
+    loading: false,
+    hint: true,
+    message,
+  }
+}
+
+/** 已加载子树里是否有匹配项（筛选时自动展开命中的目录）。 */
+function folderSubtreeMatches(root: string, dir: string, value: string, depth = 0): boolean {
+  if (depth > 20) {
+    return false
+  }
+  for (const entry of folderListings.value[dir] ?? []) {
+    const relative = folderRelative(root, entry.path).toLowerCase()
+    if (entry.name.toLowerCase().includes(value) || relative.includes(value)) {
+      return true
+    }
+    if (entry.isDir && folderSubtreeMatches(root, entry.path, value, depth + 1)) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 把已加载的目录按展开状态摊平成列表；筛选时自动展开已加载子树。 */
+const folderNodes = computed<FolderTreeNode[]>(() => {
+  const root = folderRoot.value
+  if (!root) {
+    return []
+  }
+  const value = keyword.value.trim().toLowerCase()
+  const nodes: FolderTreeNode[] = []
+  const walk = (dir: string, depth: number, forceOpen: boolean): void => {
+    for (const entry of folderListings.value[dir] ?? []) {
+      const relative = folderRelative(root, entry.path).toLowerCase()
+      const hit = !value || entry.name.toLowerCase().includes(value) || relative.includes(value)
+      if (value && !hit && !(entry.isDir && folderSubtreeMatches(root, entry.path, value))) {
+        continue
+      }
+      const loading = folderLoadingPaths.value.has(entry.path)
+      const error = folderErrors.value[entry.path]
+      const expanded = forceOpen || folderExpanded.value.has(entry.path)
+      nodes.push({ ...entry, depth, expanded, loading, error })
+      if (!entry.isDir || !expanded) {
+        continue
+      }
+      if (error) {
+        nodes.push(folderPseudo(`${entry.path}::error`, `读取失败：${error}`, depth + 1, error))
+        continue
+      }
+      if (!folderListings.value[entry.path]) {
+        if (loading) {
+          nodes.push(folderPseudo(`${entry.path}::loading`, '正在读取…', depth + 1))
+        }
+        continue
+      }
+      const before = nodes.length
+      walk(entry.path, depth + 1, forceOpen)
+      const limit = folderLimits.value[entry.path]
+      if (nodes.length === before && !limit?.truncated && !limit?.depthLimited) {
+        nodes.push(folderPseudo(`${entry.path}::empty`, '此目录暂无 Markdown', depth + 1))
+      }
+      if (limit?.truncated) {
+        nodes.push(folderPseudo(`${entry.path}::truncated`, '条目过多，只显示前 2000 项', depth + 1))
+      }
+      if (limit?.depthLimited) {
+        nodes.push(folderPseudo(`${entry.path}::depth`, '层级过深，已停止展开', depth + 1))
+      }
+    }
+  }
+  walk(root, 1, Boolean(value))
+  const rootLimit = folderLimits.value[root]
+  if (rootLimit?.truncated) {
+    nodes.push(folderPseudo(`${root}::truncated`, '条目过多，只显示前 2000 项', 1))
+  }
+  if (rootLimit?.depthLimited) {
+    nodes.push(folderPseudo(`${root}::depth`, '层级过深，已停止展开', 1))
+  }
+  return nodes
 })
 
 const quickItems = computed<QuickItem[]>(() => {
@@ -1799,6 +1928,247 @@ async function clearRecent(): Promise<void> {
   }
 }
 
+async function loadFolderRoots(): Promise<void> {
+  try {
+    folderRoots.value = (await LocalFileService.ListRoots()) ?? []
+    const current = folderRoot.value
+    if (current && folderRoots.value.some((root) => root.path === current)) {
+      return
+    }
+    const preferred = folderPreferredRoot.value
+    folderRoot.value =
+      folderRoots.value.find((root) => root.path === preferred)?.path ?? folderRoots.value[0]?.path ?? ''
+  } catch (err) {
+    setError(err, 'folder.roots', '读取文件夹列表失败')
+  }
+}
+
+let persistFolderTask: Promise<void> = Promise.resolve()
+
+function persistFolderView(root: string = folderRoot.value): Promise<void> {
+  persistFolderTask = persistFolderTask.then(async () => {
+    try {
+      await SystemService.SetUIState('folder_view', JSON.stringify({ root }))
+    } catch {
+      // 本地 UI 状态写入失败不阻塞浏览
+    }
+  })
+  return persistFolderTask
+}
+
+async function selectFolderRoot(path: string): Promise<void> {
+  if (folderRoot.value === path) {
+    await refreshFolderTree()
+    return
+  }
+  folderRoot.value = path
+  await persistFolderView(path)
+  if (folderRoot.value !== path) {
+    return
+  }
+  const root = folderRoots.value.find((item) => item.path === path)
+  if (!root?.exists) {
+    return
+  }
+  if (folderListings.value[path] === undefined) {
+    await loadFolderDir(path, path, '')
+  }
+}
+
+async function openFolderDialog(): Promise<void> {
+  error.value = ''
+  try {
+    const root = await LocalFileService.OpenFolderDialog()
+    if (!root) {
+      return
+    }
+    folderPreferredRoot.value = root.path
+    await loadFolderRoots()
+    folderRoot.value = root.path
+    sourceFilter.value = 'folder'
+    await Promise.all([persistFolderView(root.path), loadFolderDir(root.path, root.path, '')])
+  } catch (err) {
+    setError(err, 'folder.open', '打开文件夹失败')
+  }
+}
+
+async function loadFolderDir(root: string, dir: string, subPath: string): Promise<void> {
+  if (!root || folderRoot.value !== root || !folderUnderRoot(root, dir) || folderLoadingPaths.value.has(dir)) {
+    return
+  }
+  const token = ++folderLoadSeq
+  folderLoadTokens.set(dir, token)
+  const loading = new Set(folderLoadingPaths.value)
+  loading.add(dir)
+  folderLoadingPaths.value = loading
+  const errors = { ...folderErrors.value }
+  delete errors[dir]
+  folderErrors.value = errors
+  const isCurrent = (): boolean => folderRoot.value === root && folderLoadTokens.get(dir) === token
+  try {
+    const listing = await LocalFileService.ListDir(root, subPath)
+    if (!listing || !isCurrent()) {
+      return
+    }
+    folderListings.value = { ...folderListings.value, [dir]: listing.entries ?? [] }
+    folderLimits.value = {
+      ...folderLimits.value,
+      [dir]: { truncated: listing.truncated, depthLimited: listing.depthLimited },
+    }
+  } catch (err) {
+    if (!isCurrent()) {
+      return
+    }
+    folderErrors.value = { ...folderErrors.value, [dir]: tabErrorText(err, 'folder.list') }
+  } finally {
+    if (folderLoadTokens.get(dir) === token) {
+      folderLoadTokens.delete(dir)
+      const next = new Set(folderLoadingPaths.value)
+      next.delete(dir)
+      folderLoadingPaths.value = next
+    }
+  }
+}
+
+function toggleFolderDir(node: FolderTreeNode): void {
+  if (!node.isDir || node.hint) {
+    return
+  }
+  const root = folderRoot.value
+  const next = new Set(folderExpanded.value)
+  if (next.has(node.path)) {
+    next.delete(node.path)
+  } else {
+    next.add(node.path)
+  }
+  folderExpanded.value = next
+  if (
+    next.has(node.path) &&
+    root &&
+    folderUnderRoot(root, node.path) &&
+    folderListings.value[node.path] === undefined
+  ) {
+    void loadFolderDir(root, node.path, folderRelative(root, node.path))
+  }
+}
+
+async function refreshFolderDir(path: string): Promise<void> {
+  const root = folderRoot.value
+  if (!root || !folderUnderRoot(root, path)) {
+    return
+  }
+  await loadFolderDir(root, path, path === root ? '' : folderRelative(root, path))
+}
+
+/** 重扫根与已展开节点（切页签 / F5 / 右键刷新）。 */
+async function refreshFolderTree(): Promise<void> {
+  const root = folderRoot.value
+  if (!root) {
+    return
+  }
+  // 刷新时同步根的 Exists（目录可能被移动 / 删除）；当前根仍在库里就保持不变。
+  await loadFolderRoots()
+  if (folderRoot.value !== root) {
+    return
+  }
+  if (!folderRoots.value.find((item) => item.path === root)?.exists) {
+    pruneFolderState(root)
+    return
+  }
+  // 不再重扫已折叠目录，同时丢掉其旧缓存：之后展开时按懒加载重新读取。
+  invalidateCollapsedFolderDirs(root)
+  await loadFolderDir(root, root, '')
+  if (folderRoot.value !== root) {
+    return
+  }
+  for (const path of [...folderExpanded.value]) {
+    if (folderRoot.value !== root) {
+      return
+    }
+    if (path === root || !folderUnderRoot(root, path)) {
+      continue
+    }
+    await loadFolderDir(root, path, folderRelative(root, path))
+  }
+}
+
+/** 清掉根下已折叠（未展开）目录的缓存；已展开节点由刷新流程重读。 */
+function invalidateCollapsedFolderDirs(root: string): void {
+  const listings = { ...folderListings.value }
+  const limits = { ...folderLimits.value }
+  const errors = { ...folderErrors.value }
+  const shouldDrop = (key: string): boolean =>
+    key !== root && folderUnderRoot(root, key) && !folderExpanded.value.has(key)
+  const keys = new Set([
+    ...Object.keys(listings),
+    ...Object.keys(limits),
+    ...Object.keys(errors),
+    ...folderLoadTokens.keys(),
+    ...folderLoadingPaths.value,
+  ])
+  for (const key of keys) {
+    if (!shouldDrop(key)) {
+      continue
+    }
+    delete listings[key]
+    delete limits[key]
+    delete errors[key]
+    folderLoadTokens.delete(key)
+  }
+  const loading = new Set([...folderLoadingPaths.value].filter((key) => !shouldDrop(key)))
+  folderListings.value = listings
+  folderLimits.value = limits
+  folderErrors.value = errors
+  folderLoadingPaths.value = loading
+}
+
+function pruneFolderState(root: string): void {
+  const listings = { ...folderListings.value }
+  const limits = { ...folderLimits.value }
+  const errors = { ...folderErrors.value }
+  for (const key of Object.keys(listings)) {
+    if (folderUnderRoot(root, key)) {
+      delete listings[key]
+    }
+  }
+  for (const key of Object.keys(limits)) {
+    if (folderUnderRoot(root, key)) {
+      delete limits[key]
+    }
+  }
+  for (const key of Object.keys(errors)) {
+    if (folderUnderRoot(root, key)) {
+      delete errors[key]
+    }
+  }
+  for (const key of [...folderLoadTokens.keys()]) {
+    if (folderUnderRoot(root, key)) {
+      folderLoadTokens.delete(key)
+    }
+  }
+  const loading = new Set([...folderLoadingPaths.value].filter((key) => !folderUnderRoot(root, key)))
+  folderListings.value = listings
+  folderLimits.value = limits
+  folderErrors.value = errors
+  folderLoadingPaths.value = loading
+  folderExpanded.value = new Set([...folderExpanded.value].filter((path) => !folderUnderRoot(root, path)))
+}
+
+async function removeFolderRoot(path: string): Promise<void> {
+  try {
+    await LocalFileService.RemoveRoot(path)
+    pruneFolderState(path)
+    await loadFolderRoots()
+    await persistFolderView()
+    if (folderRoot.value) {
+      await refreshFolderTree()
+    }
+    message.value = '已移除文件夹'
+  } catch (err) {
+    setError(err, 'folder.remove', '移除文件夹失败')
+  }
+}
+
 async function reloadFolders(): Promise<void> {
   try {
     folders.value = (await NotesService.Folders()) ?? []
@@ -1812,7 +2182,7 @@ async function reloadFolders(): Promise<void> {
 }
 
 async function loadList(): Promise<void> {
-  if (sourceFilter.value === 'file') {
+  if (sourceFilter.value === 'file' || sourceFilter.value === 'folder') {
     notes.value = []
     return
   }
@@ -2027,6 +2397,17 @@ async function loadUIState(): Promise<void> {
   } catch {
     // 同上
   }
+  try {
+    const raw = await SystemService.GetUIState('folder_view')
+    if (raw) {
+      const value = JSON.parse(raw) as { root?: string }
+      if (typeof value.root === 'string') {
+        folderPreferredRoot.value = value.root
+      }
+    }
+  } catch {
+    // 非法旧值按「没有偏好」处理
+  }
 }
 
 function persistPayload(): PersistedTabs {
@@ -2130,6 +2511,7 @@ async function bootstrap(): Promise<void> {
     void refreshServerVersion()
   }
   await Promise.all([loadRecent(), loadUIState()])
+  await loadFolderRoots()
   await restoreTabs()
   await Promise.all([reloadFolders(), loadList(), loadQuickIndex()])
   loadingRestore.value = false
@@ -2229,7 +2611,7 @@ function setSourceFilter(value: LibraryFilter): void {
 }
 
 function setKind(value: Kind): void {
-  if (sourceFilter.value === 'local' || sourceFilter.value === 'file') {
+  if (sourceFilter.value === 'local' || sourceFilter.value === 'file' || sourceFilter.value === 'folder') {
     return
   }
   kind.value = value
@@ -2590,6 +2972,11 @@ function onKeydown(event: KeyboardEvent): void {
     }
     return
   }
+  if (event.key === 'F5' && sourceFilter.value === 'folder') {
+    event.preventDefault()
+    void refreshFolderTree()
+    return
+  }
   const mod = event.ctrlKey || event.metaKey
   if (!mod) {
     return
@@ -2677,6 +3064,11 @@ let titleTimer: number | undefined
 watch(
   [sourceFilter, kind, folderId],
   () => {
+    if (sourceFilter.value === 'folder') {
+      notes.value = []
+      void refreshFolderTree()
+      return
+    }
     void loadList()
   },
 )
@@ -2792,6 +3184,7 @@ function updateOnline(): void {
       @new-local="newNote('local')"
       @new-server="newNote('server')"
       @open-file="openFileDialog()"
+      @open-folder="openFolderDialog()"
       @open-import="openFileDialog(true)"
       @login="openLogin"
       @logout="logout"
@@ -2825,6 +3218,14 @@ function updateOnline(): void {
             :folder-id="folderId"
             :keyword="keyword"
             :online="online"
+            :folder-roots="folderRoots"
+            :folder-root="folderRoot"
+            :folder-nodes="folderNodes"
+            :folder-exists="folderExists"
+            :folder-loading="folderLoading"
+            :folder-error="folderError"
+            :open-keys="openTabKeys"
+            :dirty-keys="dirtyTabKeys"
             @update:source-filter="setSourceFilter"
             @update:kind="setKind"
             @update:folder-id="selectFolder"
@@ -2832,6 +3233,12 @@ function updateOnline(): void {
             @select="selectItem"
             @new-note="newNote()"
             @open-file="openFileDialog()"
+            @open-folder="openFolderDialog()"
+            @select-folder-root="selectFolderRoot"
+            @remove-folder-root="removeFolderRoot"
+            @refresh-folder="refreshFolderTree()"
+            @refresh-folder-dir="refreshFolderDir"
+            @toggle-folder-dir="toggleFolderDir"
             @new-folder="createFolder"
             @toggle-folder="toggleFolder"
             @rename-folder="renameFolder"

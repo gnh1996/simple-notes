@@ -28,7 +28,7 @@ Go 1.26+ + Wails v3（WebView）桌面端；前端是 `frontend/apps/desktop`（
 - **桌面端接口只走 `/api/desktop/**`**（会话端 `DESKTOP`，权限码 `desktop:note` / `desktop:post`）；`DESKTOP` 会话不能调用 `/api/admin/**`（`SessionJwtFilter` 校验）
 - **同步按 `docs/desktop-sync.md`**：manifest 只写索引，不拉正文；打开时按 `base_version` 拉详情并算 hash；推送用 `version` CAS，409 转冲突
 - **云端命令按纯在线**：新建 / 删除 / 文件夹新建·改名·删除 / 纳入云端 / 同步到云端都先请求成功，再落本地或迁移 scope；失败不改本地、不打开标签；**离线 = 云端只读 + 本地可写**（编辑仍是本地缓冲，`dirty` + 防抖推送，没有独立重试队列）（`docs/desktop-sync.md` §8）
-- **本地文件按 `docs/desktop-local-file.md`**：临时编辑不写 `note_local`；纳入管理走 `notes.ImportFile`；本地 / 云端文件夹是两棵**独立树**（`parent_id`，最深 5 级，同父级唯一、跨层级可同名），不做名称 / 路径映射；本地文件夹写 `folder_local(scope_id='local')`，不参与同步；纳入云端时只写用户选中的云端文件夹 id；有子文件夹时禁止删除
+- **本地文件按 `docs/desktop-local-file.md`**：临时编辑不写 `note_local`；纳入管理走 `notes.ImportFile`；本地 / 云端文件夹是两棵**独立树**（`parent_id`，最深 5 级，同父级唯一、跨层级可同名），不做名称 / 路径映射；本地文件夹写 `folder_local(scope_id='local')`，不参与同步；纳入云端时只写用户选中的云端文件夹 id；有子文件夹时禁止删除；资料库「文件夹」页签浏览磁盘根（`recent_folder`，懒加载、不监听、不索引），子路径必须由 Go 校验在已打开根内（§3.10）
 - **多标签按 `docs/desktop-layout.md` §3（v1.2 已实现，Windows）**：文件 / 本地 / 云端笔记统一标签栏；单 Vditor 实例，切标签清空撤销栈；标签上限 12；文件标签只存路径、激活时读盘，不存正文；`ui_state` 只存标签顺序 / 侧栏宽度
 - **右键菜单（v2.0）**：窗口启用 `DefaultContextMenuDisabled`，前端统一接管 `contextmenu`（开发构建也不漏出 WebView2 默认菜单）；文件夹 / 列表 / 标签 / 文本编辑菜单统一用 `apps/desktop/src/components/ContextMenu.vue`，文本粘贴经 `@wailsio/runtime` 的 `Clipboard`，不要为单个入口另写定位与遮罩
 - **图片按 `docs/desktop-media.md`（已实现）**：文件写 `<stem>.assets` 相对路径；本地笔记写 `local-media/<id>` + `media/local/`；云端笔记上传 `/api/desktop/media` 后写 `/api/media/<id>`；二进制只走 Wails 同源 `/__media/import`，禁止 base64 / JSON IPC；`/api/media/**`、`/oss/**` 由 Go 只读代理

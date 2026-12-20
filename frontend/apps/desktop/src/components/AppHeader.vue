@@ -27,6 +27,7 @@ const emit = defineEmits<{
   'new-local': []
   'new-server': []
   'open-file': []
+  'open-folder': []
   'open-import': []
   login: []
   logout: []
@@ -141,6 +142,9 @@ function createOverride(): void {
         <div class="my-1 border-t border-app-border" />
         <button class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg" type="button" @click="run(() => emit('open-file'))">
           打开 Markdown 文件… <span class="float-right text-[10px] text-app-muted">Ctrl O</span>
+        </button>
+        <button class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg" type="button" @click="run(() => emit('open-folder'))">
+          打开文件夹…
         </button>
         <button class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-app-bg" type="button" @click="run(() => emit('open-import'))">
           打开并纳入管理…

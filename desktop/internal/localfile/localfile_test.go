@@ -1,6 +1,7 @@
 package localfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,6 +135,25 @@ func TestSavePreservesBOM(t *testing.T) {
 	}
 	if len(raw) < 3 || raw[0] != 0xEF || raw[1] != 0xBB || raw[2] != 0xBF {
 		t.Fatalf("BOM 未保留: %x", raw)
+	}
+}
+
+func TestNormalizeDialogResultTreatsCancelAsNoSelection(t *testing.T) {
+	for _, err := range []error{errors.New("cancelled by user"), errors.New("operation canceled")} {
+		path, gotErr := normalizeDialogResult("", err)
+		if gotErr != nil || path != "" {
+			t.Fatalf("取消应返回空结果: path=%q err=%v", path, gotErr)
+		}
+	}
+	if path, err := normalizeDialogResult("   ", nil); err != nil || path != "" {
+		t.Fatalf("空路径应按取消处理: path=%q err=%v", path, err)
+	}
+	if path, err := normalizeDialogResult(`C:\notes`, nil); err != nil || path != `C:\notes` {
+		t.Fatalf("正常路径应保留: path=%q err=%v", path, err)
+	}
+	boom := errors.New("dialog failed")
+	if _, err := normalizeDialogResult("", boom); !errors.Is(err, boom) {
+		t.Fatalf("非取消失败应原样返回: %v", err)
 	}
 }
 

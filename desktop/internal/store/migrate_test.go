@@ -271,7 +271,7 @@ func TestMigrateFolderTree(t *testing.T) {
 	defer db.Close()
 
 	version, err := db.userVersion()
-	if err != nil || version != 6 {
+	if err != nil || version != latestVersion() {
 		t.Fatalf("user_version = %d, err=%v", version, err)
 	}
 	note, found, err := db.GetNote("local", "n1")
