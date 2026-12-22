@@ -56,3 +56,25 @@ html.dark {
 .sn-focus .vditor-toolbar {
   display: none;
 }
+
+/* 自绘窗口标题栏（docs/desktop-layout.md §7.1）：
+ * 顶栏空白 / 标题区域拖拽窗口；交互控件显式 no-drag，避免继承拖拽属性。 */
+.sn-titlebar {
+  --wails-draggable: drag;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sn-titlebar button,
+.sn-titlebar input,
+.sn-titlebar textarea,
+.sn-titlebar select,
+.sn-titlebar a,
+.sn-titlebar .sn-no-drag {
+  --wails-draggable: no-drag;
+}
+
+/* macOS 保留原生红绿灯：顶栏左侧给系统窗口按钮让位（§7.1）。 */
+.sn-titlebar--mac {
+  padding-left: 80px;
+}

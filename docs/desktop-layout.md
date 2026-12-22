@@ -1,6 +1,6 @@
 # 桌面端布局与文档工作台设计（本地优先）
 
-> **状态：v2.3 标签栏保存状态去噪已实现（2026-11-25：已保存不再显示绿勾、未保存为橙色实心圆点）；v2.2 编辑区密度与专注模式已实现（2026-11-25；文档头压成一行、编辑器去掉外层上下留白、桌面端精简单行工具栏、字数只在状态栏、宽度模式限宽 / 全宽、专注模式 `Ctrl+Shift+F`；Windows 实测回归通过）；v1.6 标签栏视觉编码；v2.1 文档术语统一（服务端 → 云端）；v2.4 文件夹浏览已实现（Windows，资料库新增「文件夹」页签，见 §2.3 / `docs/desktop-local-file.md` §3.10）**
+> **状态：v2.3 标签栏保存状态去噪已实现（2026-11-25：已保存不再显示绿勾、未保存为橙色实心圆点）；v2.2 编辑区密度与专注模式已实现（2026-11-25；文档头压成一行、编辑器去掉外层上下留白、桌面端精简单行工具栏、字数只在状态栏、宽度模式限宽 / 全宽、专注模式 `Ctrl+Shift+F`；Windows 实测回归通过）；v1.6 标签栏视觉编码；v2.1 文档术语统一（服务端 → 云端）；v2.4 文件夹浏览已实现（Windows，资料库新增「文件夹」页签，见 §2.3 / `docs/desktop-local-file.md` §3.10）；v2.5 自绘标题栏已实现（2026-12-22：Windows / Linux 隐藏原生标题栏，顶栏承担拖拽与窗口控制；macOS 保留左上角原生红绿灯；三端实机交互待验收）**
 > 范围：桌面端主窗口布局、资料库侧栏、多标签文档区、起始页、快速打开、统一文档界面、启动顺序与状态呈现
 > 关联：`docs/desktop-local-file.md`（临时编辑 / 本地笔记 / 纳入管理）、`docs/desktop-sync.md`（scope / 在线与离线边界 / 冲突）、`docs/content-model.md`（note 字段）
 > 非目标（v1）：多窗口、并排分屏、文件树 / 工作区、每标签独立撤销历史、右侧检查器、源文件双向绑定、全文搜索
@@ -36,6 +36,7 @@
 | 文件保存 | 保持显式保存（`Ctrl+S` / 保存按钮），不自动写盘 |
 | 本地 / 云端笔记 | 800ms 防抖自动存本地；云端再后台推送 |
 | 窗口标题 | `当前标签标题 — Simple Notes`，任一标签未保存时加 `*` |
+| 窗口标题栏 | **自绘**：Windows / Linux 用 Frameless，44px 顶栏同时是标题栏（拖拽 + 右侧最小化 / 最大化 / 关闭）；macOS 隐藏标题栏但保留左上角原生红绿灯（顶栏左侧 80px 让位），不绘制三键 |
 | 专注模式 | **v1 不做**（顶栏 / 状态栏保留）；后续可加「隐藏状态栏」 |
 | 多窗口 | **v1 不做**（每窗口一套 WebView 进程树，内存不可接受） |
 
@@ -236,6 +237,7 @@
 - 不改变当前标签与内容（滚动位置、光标保持）；切标签仍可用 `Ctrl+Tab`；标签关闭到 0 时自动退出专注。
 - **不记忆**开关状态：每次启动都是正常布局（与资料库开关一致）。
 - 专注模式下保存、同步、状态提示仍按 §6 在后台进行，只是不可见；`Ctrl+S` 仍有效。
+- Windows / Linux 的自绘窗口按钮与标题栏拖拽区域随顶栏一起隐藏；用 `Esc`（或再次 `Ctrl+Shift+F`）退出专注后恢复。macOS 原生红绿灯不受影响。
 - `Esc` 优先级：先关应用级浮层（右键菜单 / 快速打开 / 对话框），再退出专注；编辑器内 Vditor 自身的 `Esc` 行为不再单独判断（以退出专注为准）。
 - 期望收益：默认窗口正文从 554px → 约 723px（约 30 行）。
 
@@ -489,14 +491,18 @@ interface DocumentTab {
 
 | 区域 | 内容 |
 | --- | --- |
-| 左 | `☰` 资料库（`Ctrl+B`）、`Simple Notes` |
+| 左 | Windows / Linux：`☰` 资料库（`Ctrl+B`）、`Simple Notes`；macOS 左侧额外留 80px 给原生红绿灯 |
 | 中 | `⌕ 快速打开 Ctrl+K`（窗口变窄时收缩为图标） |
-| 右 | `+ 新建 ▾`、同步入口、账户 / 登录 |
+| 右 | `+ 新建 ▾`、同步入口、账户 / 登录；Windows / Linux 最右为最小化 / 最大化（还原）/ 关闭 |
 
+- 顶栏同时是窗口标题栏：`AppHeader.vue` 空白与标题区可拖拽（`--wails-draggable: drag`），按钮、菜单与弹层显式 `no-drag`；双击非交互区切换最大化，macOS 双击由 Wails 按系统「双击标题栏」偏好处理（不进入前端事件）。
+- 自绘窗口按钮只在 Windows / Linux 显示；macOS 使用 Wails `MacTitleBarHiddenInset` 保留原生红绿灯，不绘制三键；浏览器预览（`pnpm dev:desktop`）不显示窗口按钮。
+- 最小化 / 最大化 / 关闭走 Wails runtime `Window` API；关闭仍触发 Go `WindowClosing` 钩子，未保存文件确认流程不变（`docs/desktop-local-file.md`）。
 - 同步入口：转圈 = 同步中；圆点 = 离线；绿色对勾 = 已同步（短暂）。
 - 点击同步入口展开小面板：同步索引、登录（未登录时）；服务器地址与退出登录在账户菜单。
-- 账户菜单含主题三档：跟随系统 / 浅色 / 深色。默认跟随系统，手动选择写入 localStorage `sn.desktop.theme`；未登录的本地模式也可切换。`index.html` 内联脚本按同一键值在首帧前应用，避免闪白；Vditor 编辑器主题随当前明暗联动。Windows 下原生标题栏 / 边框通过 `System.SetWindowTheme` 调 DWM 同步（macOS / Linux 暂不处理）。
+- 账户菜单含主题三档：跟随系统 / 浅色 / 深色。默认跟随系统，手动选择写入 localStorage `sn.desktop.theme`；未登录的本地模式也可切换。`index.html` 内联脚本按同一键值在首帧前应用，避免闪白；Vditor 编辑器主题随当前明暗联动。自绘标题栏直接使用同一套应用主题 token（不再调用原生 DWM 标题栏同步）；macOS 红绿灯保持系统外观。
 - 账户菜单还含**编辑区宽度**（限宽 / 全宽，§2.7.1），写入 `ui_state.editor_width_mode`。
+- 边界：不启用 Wails `Windows.NonClientRegionSupport`，Windows 11 Snap Layouts 的悬停弹层不在本期；Linux 无原生标题栏，窗口阴影 / 圆角由合成器决定。
 
 ### 7.2 状态栏
 
@@ -540,7 +546,8 @@ interface DocumentTab {
 frontend/apps/desktop/src/
 ├── App.vue                           // shell + 标签 / 文档状态与动作
 ├── components/
-│   ├── AppHeader.vue
+│   ├── AppHeader.vue                 // 顶栏 + 窗口标题栏（拖拽 / macOS 红绿灯让位）
+│   ├── WindowControls.vue            // Windows / Linux 自绘最小化 / 最大化 / 关闭
 │   ├── LibrarySidebar.vue            // 文件夹栏 + 列表
 │   ├── FileTree.vue                  // 磁盘文件夹树（v3.0）
 │   ├── TabBar.vue                    // 标签、状态点、关闭、横向滚动
@@ -552,6 +559,8 @@ frontend/apps/desktop/src/
 │   ├── ImportDialog.vue / LoginView.vue / MarkdownEditor.vue
 └── types/document.ts / library.ts / quick.ts
 ```
+
+- 窗口标题栏行为集中在 `composables/useWindowChrome.ts`（平台识别 / 最大化状态 / 窗口按钮动作 / 双击切换）。
 
 - 现有 `selectNote / saveNow / resolveConflict / saveTemp / flushManaged` 的逻辑保留在 `App.vue`，逐块迁移，不重写。
 - `MarkdownEditor` 增加：外部内容替换时 `setValue(value, true)` 清撤销栈；`getScrollTop()/setScrollTop()` 供标签切换；表格列宽在换文档时 `reset()`。

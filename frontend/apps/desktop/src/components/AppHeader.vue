@@ -4,7 +4,9 @@ import type { Status, VersionInfo } from '../../bindings/cc.naihao/simplenotes/d
 import { ref } from 'vue'
 
 import type { ThemeMode } from '../composables/useTheme'
+import { useWindowChrome } from '../composables/useWindowChrome'
 import AboutDialog from './AboutDialog.vue'
+import WindowControls from './WindowControls.vue'
 
 const props = defineProps<{
   session: Session | null
@@ -54,6 +56,9 @@ const accountMenu = ref(false)
 const syncMenu = ref(false)
 const aboutOpen = ref(false)
 
+const { isMac, showsWindowControls, maximised, minimise, toggleMaximise, closeWindow, onTitlebarDoubleClick } =
+  useWindowChrome()
+
 function closeMenus(): void {
   newMenu.value = false
   accountMenu.value = false
@@ -85,7 +90,11 @@ function createOverride(): void {
 </script>
 
 <template>
-  <header class="flex h-11 shrink-0 items-center gap-2 border-b border-app-border px-3">
+  <header
+    class="sn-titlebar flex h-11 shrink-0 items-center gap-2 border-b border-app-border px-3"
+    :class="{ 'sn-titlebar--mac': isMac }"
+    @dblclick="onTitlebarDoubleClick"
+  >
     <button
       class="flex h-8 w-8 shrink-0 items-center justify-center rounded text-sm text-app-muted hover:bg-app-panel hover:text-app-fg"
       :class="sidebarOpen ? 'bg-app-panel text-app-fg' : ''"
@@ -98,7 +107,7 @@ function createOverride(): void {
     <span class="hidden shrink-0 text-sm font-semibold sm:inline">Simple Notes</span>
 
     <button
-      class="mx-auto flex h-8 w-full max-w-md items-center gap-2 rounded-md border border-app-border bg-app-panel px-2.5 text-left text-xs text-app-muted hover:border-brand-400/60"
+      class="mx-auto flex h-8 w-full min-w-0 max-w-md items-center gap-2 rounded-md border border-app-border bg-app-panel px-2.5 text-left text-xs text-app-muted hover:border-brand-400/60"
       type="button"
       title="快速打开（Ctrl+K / Ctrl+Shift+K）"
       @click="emit('quick-open')"
@@ -108,7 +117,7 @@ function createOverride(): void {
       <span class="ml-auto hidden shrink-0 rounded border border-app-border px-1 text-[10px] md:inline">Ctrl K</span>
     </button>
 
-    <div class="relative shrink-0">
+    <div class="sn-no-drag relative shrink-0">
       <button
         class="flex h-8 items-center gap-1 rounded border border-app-border px-2.5 text-xs hover:bg-app-panel"
         type="button"
@@ -152,7 +161,7 @@ function createOverride(): void {
       </div>
     </div>
 
-    <div class="relative shrink-0">
+    <div class="sn-no-drag relative shrink-0">
       <button
         class="flex h-8 items-center gap-1.5 rounded border border-app-border px-2.5 text-xs hover:bg-app-panel"
         type="button"
@@ -190,7 +199,7 @@ function createOverride(): void {
       </div>
     </div>
 
-    <div class="relative shrink-0">
+    <div class="sn-no-drag relative shrink-0">
       <button
         class="flex h-8 max-w-[150px] items-center gap-1 rounded border border-app-border px-2.5 text-xs hover:bg-app-panel"
         type="button"
@@ -269,6 +278,14 @@ function createOverride(): void {
         </button>
       </div>
     </div>
+
+    <WindowControls
+      v-if="showsWindowControls"
+      :maximised="maximised"
+      @minimise="minimise"
+      @toggle-maximise="toggleMaximise"
+      @close="closeWindow"
+    />
 
     <AboutDialog
       :open="aboutOpen"

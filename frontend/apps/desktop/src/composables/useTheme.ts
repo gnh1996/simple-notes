@@ -1,7 +1,5 @@
 import { computed, ref } from 'vue'
 
-import { Service as SystemService } from '../../bindings/cc.naihao/simplenotes/desktop/internal/system'
-
 /**
  * 桌面端主题（全应用唯一来源）：
  *
@@ -35,16 +33,6 @@ function apply(): void {
   document.documentElement.classList.toggle('dark', resolved.value === 'dark')
   document.documentElement.classList.toggle('light', resolved.value === 'light')
   document.documentElement.style.colorScheme = resolved.value
-  syncWindowTheme(resolved.value === 'dark')
-}
-
-/** 原生标题栏 / 边框跟随应用主题；浏览器调试（无 Wails binding）时忽略。 */
-function syncWindowTheme(dark: boolean): void {
-  try {
-    void SystemService.SetWindowTheme(dark).catch(() => {})
-  } catch {
-    /* pnpm dev:desktop 在浏览器里没有 Wails 运行时 */
-  }
 }
 
 /** 在 app 挂载前调用，保证首屏与 index.html 内联脚本结果一致。 */
@@ -53,10 +41,7 @@ export function initTheme(): void {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (mode.value === 'system') {
       apply()
-      return
     }
-    // 手动模式下 Wails 仍会按新的系统主题重设原生标题栏；稍后重新下发应用主题。
-    window.setTimeout(() => syncWindowTheme(resolved.value === 'dark'), 50)
   })
 }
 

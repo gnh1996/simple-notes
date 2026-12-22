@@ -35,7 +35,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div v-if="open" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-6" @click.self="close">
+  <div v-if="open" class="sn-no-drag fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-6" @click.self="close">
     <div class="w-full max-w-sm rounded-xl border border-app-border bg-app-panel shadow-xl">
       <header class="flex items-center justify-between gap-4 border-b border-app-border px-4 py-3">
         <h3 class="text-sm font-medium">关于 Simple Notes</h3>

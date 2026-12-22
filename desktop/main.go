@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -118,15 +119,16 @@ func main() {
 		BackgroundColour: application.NewRGB(18, 18, 18),
 		URL:              "/",
 		EnableFileDrop:   true,
+		// 自绘窗口标题栏（docs/desktop-layout.md §7.1）：
+		// Windows / Linux 去掉系统装饰，由前端 AppHeader 承担拖拽与最小化 / 最大化 / 关闭；
+		// macOS 隐藏原生标题栏但保留左上角红绿灯（traffic lights）。
+		Frameless: runtime.GOOS != "darwin",
+		Mac: application.MacWindow{
+			TitleBar: application.MacTitleBarHiddenInset,
+		},
 		// 关闭 WebView2 默认右键菜单（刷新 / 打印 / 检查）；应用内右键菜单由前端自行渲染，
 		// 文本编辑控件的剪切 / 复制 / 粘贴也由前端接管（见 frontend/apps/desktop）。
 		DefaultContextMenuDisabled: true,
-	})
-
-	// 首帧下发主题时窗口还没 Show（Wails 等页面加载完成才显示），
-	// 注入原生句柄让 SetWindowTheme 不必依赖“可见窗口”也能生效。
-	system.AttachWindowHandle(func() uintptr {
-		return uintptr(window.NativeWindow())
 	})
 
 	// 有未保存内容时先拦截关闭，由前端确认保存 / 放弃后再退出。
